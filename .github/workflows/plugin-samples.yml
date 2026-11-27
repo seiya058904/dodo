@@ -21,6 +21,12 @@ jobs:
         with:
           node-version: "22"
 
+      - name: Pin .NET SDK via global.json
+        shell: pwsh
+        run: |
+          '{"sdk":{"version":"10.0.403","rollForward":"disable"}}' | Set-Content -LiteralPath global.json -Encoding UTF8
+          dotnet --version
+
       - name: Build Dodo plugin host
         shell: pwsh
         run: dotnet build .\PaperTodo.csproj -c Release
@@ -28,3 +34,8 @@ jobs:
       - name: Plugin behavior and sample checks
         shell: pwsh
         run: ./tools/testing/Run-Checks.ps1 -Group plugins
+
+      - name: Clean up temporary global.json
+        if: always()
+        shell: pwsh
+        run: Remove-Item -LiteralPath global.json -Force -ErrorAction SilentlyContinue
