@@ -6,11 +6,17 @@ on:
     paths-ignore:
       - 'README.md'
       - 'README.zh.md'
+      - 'AGENTS.md'
+      - '.agents/**'
+      - 'doc/**'
       - 'assets/dodo-preview.gif'
   pull_request:
     paths-ignore:
       - 'README.md'
       - 'README.zh.md'
+      - 'AGENTS.md'
+      - '.agents/**'
+      - 'doc/**'
       - 'assets/dodo-preview.gif'
   workflow_dispatch:
   workflow_call:
