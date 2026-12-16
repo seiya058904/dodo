@@ -1,6 +1,6 @@
 <p align="center">
   <a href="https://github.com/seiya058904/dodo/releases/latest">
-    <img src="assets/dodo-readme-hero.svg" alt="Dodo — little papers, a calmer desktop. Illustrated sage-green cover with a Dodo bird, a to-do paper and floating notes." width="100%" />
+    <img src="assets/dodo-readme-hero.svg" alt="Dodo — A little dodo on a square of taped note paper." width="100%" />
   </a>
 </p>
 
