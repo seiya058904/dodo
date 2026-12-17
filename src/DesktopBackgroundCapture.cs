@@ -1,3 +1,5 @@
+using System.Buffers;
+using System.Runtime.Intrinsics;
 using System;
 using System.ComponentModel;
 using System.Runtime.InteropServices;
@@ -222,12 +224,11 @@ internal sealed class DesktopBackgroundCapture : IDisposable
                 GdiFlush();
                 token.ThrowIfCancellationRequested();
 
-                var pixels = surface.ReadPixels();
-                ApplyLightGaussianBlur(pixels, width, height, token);
+                surface.Blur(token);
                 token.ThrowIfCancellationRequested();
                 return new Snapshot(
                     new BackgroundCaptureLayout.Scene(desktop, width, height),
-                    CreateBitmap(width, height, pixels),
+                    surface.CreateBitmap(),
                     PreBlurred: true);
             }
             finally
@@ -269,68 +270,93 @@ internal sealed class DesktopBackgroundCapture : IDisposable
         }
     }
 
-    private static void ApplyLightGaussianBlur(
-        byte[] pixels,
-        int width,
-        int height,
-        CancellationToken token)
+    // Radius 2, sigma 1.1. Round after each pass as in the original separable kernel.
+    private static readonly float Outer = (float)Math.Exp(-4 / (2 * 1.1 * 1.1));
+    private static readonly float Inner = (float)Math.Exp(-1 / (2 * 1.1 * 1.1));
+    private static readonly float CenterWeight = 1 / (1 + 2 * (Inner + Outer));
+    private static readonly float NearWeight = Inner * CenterWeight;
+    private static readonly float FarWeight = Outer * CenterWeight;
+
+    // Caller owns a top-down Bgr32 DIB. Both synchronous passes join before the pin is released.
+    internal static unsafe void ApplyLightGaussianBlur(IntPtr pixels, int width, int height, CancellationToken token)
     {
         if (width < 3 || height < 3) return;
-        // Radius 2 / sigma 1.1 is deliberately light. Combined with 50% downsampling it removes
-        // text-level detail without turning the drag surface into a featureless color block.
-        const int radius = 2;
-        const double sigma = 1.1;
-        var kernel = new double[radius * 2 + 1];
-        var sum = 0d;
-        for (var i = -radius; i <= radius; i++)
-        {
-            var value = Math.Exp(-(i * i) / (2 * sigma * sigma));
-            kernel[i + radius] = value;
-            sum += value;
-        }
-        for (var i = 0; i < kernel.Length; i++) kernel[i] /= sum;
-
         token.ThrowIfCancellationRequested();
-        var temp = new byte[pixels.Length];
-
-        for (var y = 0; y < height; y++)
+        int length = checked(width * height * 4);
+        var scratch = ArrayPool<byte>.Shared.Rent(length);
+        try
         {
-            if ((y & 31) == 0) token.ThrowIfCancellationRequested();
-            for (var x = 0; x < width; x++)
+            fixed (byte* buffer = scratch)
             {
-                var dst = (y * width + x) * 4;
-                for (var c = 0; c < 3; c++)
-                {
-                    var value = 0d;
-                    for (var k = -radius; k <= radius; k++)
-                    {
-                        var sx = Math.Clamp(x + k, 0, width - 1);
-                        value += pixels[(y * width + sx) * 4 + c] * kernel[k + radius];
-                    }
-                    temp[dst + c] = (byte)Math.Clamp((int)Math.Round(value), 0, 255);
-                }
-                temp[dst + 3] = pixels[dst + 3];
+                Pass(pixels, (IntPtr)buffer, true);
+                Pass((IntPtr)buffer, pixels, false);
             }
         }
-
-        for (var y = 0; y < height; y++)
+        finally
         {
-            if ((y & 31) == 0) token.ThrowIfCancellationRequested();
-            for (var x = 0; x < width; x++)
+            scratch.AsSpan(0, length).Clear();
+            ArrayPool<byte>.Shared.Return(scratch);
+        }
+
+        void Pass(IntPtr input, IntPtr output, bool horizontal)
+        {
+            const int rows = 32;
+            void Stripe(int index)
             {
-                var dst = (y * width + x) * 4;
-                for (var c = 0; c < 3; c++)
+                token.ThrowIfCancellationRequested();
+                var source = (uint*)input;
+                var target = (uint*)output;
+                int end = Math.Min(height, (index + 1) * rows);
+                for (int y = index * rows; y < end; y++)
                 {
-                    var value = 0d;
-                    for (var k = -radius; k <= radius; k++)
+                    int row = y * width;
+                    if (horizontal)
                     {
-                        var sy = Math.Clamp(y + k, 0, height - 1);
-                        value += temp[(sy * width + x) * 4 + c] * kernel[k + radius];
+                        for (int x = 0; x < width; x++)
+                        {
+                            int i = row + x;
+                            target[i] = Filter(source[Math.Max(row, i - 2)], source[Math.Max(row, i - 1)],
+                                source[i], source[Math.Min(row + width - 1, i + 1)], source[Math.Min(row + width - 1, i + 2)]);
+                        }
                     }
-                    pixels[dst + c] = (byte)Math.Clamp((int)Math.Round(value), 0, 255);
+                    else
+                    {
+                        int a = Math.Max(0, y - 2) * width, b = Math.Max(0, y - 1) * width;
+                        int d = Math.Min(height - 1, y + 1) * width, e = Math.Min(height - 1, y + 2) * width;
+                        for (int x = 0; x < width; x++)
+                            target[row + x] = Filter(source[a + x], source[b + x], source[row + x], source[d + x], source[e + x]);
+                    }
                 }
             }
+            int count = (height + rows - 1) / rows;
+            if (length < 512 * 1024 || count == 1)
+                for (int i = 0; i < count; i++) Stripe(i);
+            else
+                Parallel.For(0, count, new ParallelOptions { CancellationToken = token }, Stripe);
         }
+    }
+
+    private static uint Filter(uint a, uint b, uint c, uint d, uint e)
+    {
+        static Vector128<float> Unpack(uint pixel) => Vector128.ConvertToSingle(
+            Vector128.WidenLower(Vector128.WidenLower(Vector128.CreateScalar(pixel).AsByte())).AsInt32());
+
+        if (Vector128.IsHardwareAccelerated)
+        {
+            var rgb = (Unpack(a) + Unpack(e)) * FarWeight + (Unpack(b) + Unpack(d)) * NearWeight + Unpack(c) * CenterWeight;
+            var rounded = Vector128.ConvertToInt32(Vector128.Round(rgb)).AsUInt32();
+            var shorts = Vector128.Narrow(rounded, rounded);
+            return (Vector128.Narrow(shorts, shorts).AsUInt32()[0] & 0xffffff) | (c & 0xff000000);
+        }
+
+        uint result = c & 0xff000000;
+        for (int bit = 0; bit < 24; bit += 8)
+        {
+            float value = ((byte)(a >> bit) + (byte)(e >> bit)) * FarWeight +
+                ((byte)(b >> bit) + (byte)(d >> bit)) * NearWeight + (byte)(c >> bit) * CenterWeight;
+            result |= (uint)MathF.Round(value) << bit;
+        }
+        return result;
     }
 
     private static BitmapSource CreateBitmap(int width, int height, byte[] pixels)
@@ -382,7 +408,7 @@ internal sealed class DesktopBackgroundCapture : IDisposable
             }
         }
 
-        internal void Capture(Int32Rect source, int targetWidth, int targetHeight)
+        internal unsafe void Capture(Int32Rect source, int targetWidth, int targetHeight)
         {
             EnsureBitmap(targetWidth, targetHeight);
             var desktop = DesktopBounds;
@@ -390,7 +416,7 @@ internal sealed class DesktopBackgroundCapture : IDisposable
                 source.X + source.Width > desktop.X + desktop.Width ||
                 source.Y + source.Height > desktop.Y + desktop.Height)
             {
-                Marshal.Copy(new byte[checked(_width * _height * 4)], 0, _bits, checked(_width * _height * 4));
+                NativeMemory.Clear((void*)_bits, checked((nuint)(_width * _height * 4)));
             }
 
             var ok = source.Width == _width && source.Height == _height
@@ -400,14 +426,16 @@ internal sealed class DesktopBackgroundCapture : IDisposable
             if (!ok) throw new Win32Exception(Marshal.GetLastWin32Error());
         }
 
-        internal byte[] ReadPixels()
-        {
-            var bytes = new byte[checked(_width * _height * 4)];
-            Marshal.Copy(_bits, bytes, 0, bytes.Length);
-            return bytes;
-        }
+        internal void Blur(CancellationToken token) => ApplyLightGaussianBlur(_bits, _width, _height, token);
 
-        internal BitmapSource CreateBitmap() => DesktopBackgroundCapture.CreateBitmap(_width, _height, ReadPixels());
+        internal BitmapSource CreateBitmap()
+        {
+            int stride = checked(_width * 4);
+            var bitmap = BitmapSource.Create(_width, _height, 96, 96, PixelFormats.Bgr32, null,
+                _bits, checked(stride * _height), stride);
+            bitmap.Freeze();
+            return bitmap;
+        }
 
         private void EnsureBitmap(int width, int height)
         {

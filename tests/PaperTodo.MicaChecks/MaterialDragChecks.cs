@@ -9,8 +9,102 @@ using PaperTodo;
 
 internal static class MaterialDragChecks
 {
+    private static void CheckBlur()
+    {
+        var random = new Random(1409);
+        foreach (var (width, height) in new[] { (1, 8), (3, 3), (4, 6), (31, 17), (64, 5), (513, 277) })
+        {
+            var pixels = new byte[width * height * 4];
+            random.NextBytes(pixels);
+            var expected = pixels.ToArray();
+            ReferenceBlur(expected, width, height, default);
+            var handle = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+            try
+            {
+                DesktopBackgroundCapture.ApplyLightGaussianBlur(handle.AddrOfPinnedObject(), width, height, default);
+                for (var i = 0; i < pixels.Length; i++)
+                    if (Math.Abs(pixels[i] - expected[i]) > (i % 4 == 3 ? 0 : 1))
+                        throw new InvalidOperationException($"Blur mismatch at {width}x{height} byte {i}");
+                if (width < 3) continue;
+                try
+                {
+                    DesktopBackgroundCapture.ApplyLightGaussianBlur(handle.AddrOfPinnedObject(), width, height, new(true));
+                    throw new InvalidOperationException("Blur ignored cancellation");
+                }
+                catch (OperationCanceledException) { }
+            }
+            finally { handle.Free(); }
+        }
+        Program.Assert(true, "blur matches scalar reference within one level and preserves padding");
+    }
+
+    private static void ReferenceBlur(
+        byte[] pixels,
+        int width,
+        int height,
+        CancellationToken token)
+    {
+        if (width < 3 || height < 3) return;
+        // Radius 2 / sigma 1.1 is deliberately light. Combined with 50% downsampling it removes
+        // text-level detail without turning the drag surface into a featureless color block.
+        const int radius = 2;
+        const double sigma = 1.1;
+        var kernel = new double[radius * 2 + 1];
+        var sum = 0d;
+        for (var i = -radius; i <= radius; i++)
+        {
+            var value = Math.Exp(-(i * i) / (2 * sigma * sigma));
+            kernel[i + radius] = value;
+            sum += value;
+        }
+        for (var i = 0; i < kernel.Length; i++) kernel[i] /= sum;
+
+        token.ThrowIfCancellationRequested();
+        var temp = new byte[pixels.Length];
+
+        for (var y = 0; y < height; y++)
+        {
+            if ((y & 31) == 0) token.ThrowIfCancellationRequested();
+            for (var x = 0; x < width; x++)
+            {
+                var dst = (y * width + x) * 4;
+                for (var c = 0; c < 3; c++)
+                {
+                    var value = 0d;
+                    for (var k = -radius; k <= radius; k++)
+                    {
+                        var sx = Math.Clamp(x + k, 0, width - 1);
+                        value += pixels[(y * width + sx) * 4 + c] * kernel[k + radius];
+                    }
+                    temp[dst + c] = (byte)Math.Clamp((int)Math.Round(value), 0, 255);
+                }
+                temp[dst + 3] = pixels[dst + 3];
+            }
+        }
+
+        for (var y = 0; y < height; y++)
+        {
+            if ((y & 31) == 0) token.ThrowIfCancellationRequested();
+            for (var x = 0; x < width; x++)
+            {
+                var dst = (y * width + x) * 4;
+                for (var c = 0; c < 3; c++)
+                {
+                    var value = 0d;
+                    for (var k = -radius; k <= radius; k++)
+                    {
+                        var sy = Math.Clamp(y + k, 0, height - 1);
+                        value += temp[(sy * width + x) * 4 + c] * kernel[k + radius];
+                    }
+                    pixels[dst + c] = (byte)Math.Clamp((int)Math.Round(value), 0, 255);
+                }
+            }
+        }
+    }
+
     internal static void Run(AppController controller)
     {
+        CheckBlur();
         Program.Assert(MaterialSurfaceHost.ClassifyWindowPosition(0x0015) == MaterialHostChange.Translation,
             "position-only notification is translation, not geometry");
         Program.Assert(MaterialSurfaceHost.ClassifyWindowPosition(0x0017) == MaterialHostChange.None,

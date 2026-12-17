@@ -49,7 +49,20 @@ internal sealed class MaterialContextMenu : ContextMenu
         {
             // SetCurrentValue retains WPF's dynamic system-animation expression;
             // reparenting/resource invalidation can bring Fade back during opening.
-            if (MaterialMenuOpening.SuppressPopupAnimation) popup.SetValue(Popup.PopupAnimationProperty, PopupAnimation.None);
+            if (MaterialMenuOpening.SuppressPopupAnimation)
+            {
+                popup.SetValue(Popup.PopupAnimationProperty, PopupAnimation.None);
+                // A reused PopupRoot can retain the previous opaque menu's fade clock.
+                // Clear only that presentation root before WPF reopens this material menu.
+                if (!IsOpen)
+                {
+                    DependencyObject root = this;
+                    while (VisualTreeHelper.GetParent(root) is Visual parent) root = parent;
+                    if (root is UIElement element && root != this &&
+                        DependencyPropertyHelper.GetValueSource(element, OpacityProperty).IsAnimated)
+                        element.BeginAnimation(OpacityProperty, null);
+                }
+            }
             else popup.SetResourceReference(Popup.PopupAnimationProperty, SystemParameters.MenuPopupAnimationKey);
         }
     }
@@ -107,7 +120,8 @@ internal sealed class MaterialMenuOpening
     // Aero has no software background capture, but a system popup Fade exposes its
     // solid template fallback before the transparent shell is painted. Suppress only
     // the popup animation; Aero still opens immediately and never waits for capture.
-    internal static bool SuppressPopupAnimation => NeedsBackground ||
+    internal static bool SuppressPopupAnimation =>
+        AppController.Current?.State.EnableAnimations == false || NeedsBackground ||
         AppController.Current?.State.MatchAuxiliaryMaterialStrength == true &&
         Theme.Skin == PaperSkins.Aero && !SystemParameters.HighContrast && DwmMicaApi.Instance.EffectsEnabled;
 

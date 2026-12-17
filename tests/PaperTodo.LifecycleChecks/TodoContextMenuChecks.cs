@@ -88,6 +88,8 @@ internal static class TodoContextMenuChecks
         {
             opened = await Open(editors["mouse"], "mouse");
             AssertSingleItemMenu(opened);
+            Require(LogicalTreeHelper.GetParent(opened) is Popup { PopupAnimation: PopupAnimation.None },
+                "disabled animations must also suppress the native menu fade");
             var plugin = Item(opened, "Fixture plugin action");
             plugin.RaiseEvent(new RoutedEventArgs(MenuItem.ClickEvent));
             Require(invocations.Count == 1 && invocations[0].PaperId == PaperId &&

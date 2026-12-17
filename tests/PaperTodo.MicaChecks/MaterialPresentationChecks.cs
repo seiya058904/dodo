@@ -952,7 +952,7 @@ internal static class MaterialPresentationChecks
         for (DependencyObject? node = menu; node is Visual; node = VisualTreeHelper.GetParent(node))
             if (node is UIElement ui)
                 Program.Assert(ui.Opacity == 1 && !DependencyPropertyHelper.GetValueSource(ui, UIElement.OpacityProperty).IsAnimated,
-                    "menu and PopupRoot have no fade at Opened or during composition");
+                    $"{ui.GetType().Name} opacity={ui.Opacity} must have no fade at Opened or during composition");
     }
     [StructLayout(LayoutKind.Sequential)] private struct CursorPoint { public int X, Y; }
     [DllImport("user32.dll")] private static extern bool GetCursorPos(out CursorPoint point);

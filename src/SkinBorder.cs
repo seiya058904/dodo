@@ -153,9 +153,12 @@ internal sealed partial class SkinBorder : PaperChromeBorder
         _dark = Theme.IsDark;
         _highContrast = SystemParameters.HighContrast;
         _animateReflection = AppController.Current?.State.EnableAnimations == true;
-        _applyingSkin = true;
-        try { SetCurrentValue(SkinProperty, Theme.Skin); }
-        finally { _applyingSkin = false; }
+        if (Skin != Theme.Skin)
+        {
+            _applyingSkin = true;
+            try { SetCurrentValue(SkinProperty, Theme.Skin); }
+            finally { _applyingSkin = false; }
+        }
         var appearance = (Skin, _dark, _highContrast, Theme.MaterialColors, Theme.PaperBrush,
             Theme.ActiveBrush, MaterialStrength, UseLightweightMaterial, DrawBaseOuterBorder, IsEdgeActiveMaterial);
         if (_appearance != appearance)
@@ -306,15 +309,9 @@ internal sealed partial class SkinBorder : PaperChromeBorder
         GeometryBuildCount++;
         _surfaceVersion++;
         _shape = CreateShape(RenderSize, CornerRadius, 0, pixel, dpi);
-        _borderRing = Ring(new Thickness(), BorderThickness);
-        Geometry Ring(Thickness inset, Thickness width)
-        {
-            if (width == new Thickness()) return Geometry.Empty;
-            var outside = Inset(inset);
-            var inside = Inset(new Thickness(inset.Left + width.Left, inset.Top + width.Top,
-                inset.Right + width.Right, inset.Bottom + width.Bottom));
-            return Frozen(new CombinedGeometry(GeometryCombineMode.Exclude, outside, inside));
-        }
+        _borderRing = BorderThickness == new Thickness() ? Geometry.Empty :
+            Frozen(new CombinedGeometry(GeometryCombineMode.Exclude, _shape, Inset(BorderThickness)));
+
         Geometry Inset(Thickness inset)
         {
             if (pixel)
