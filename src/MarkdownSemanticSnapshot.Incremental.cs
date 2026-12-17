@@ -104,6 +104,11 @@ internal sealed partial class MarkdownSemanticSnapshot
             return false;
         }
 
+        // A deletion may consume the last delimiter, or join CR and LF across the seam.
+        if (oldSnapshot.LineCount == 0 ||
+            (newEnd < newSource.Length && !IsPhysicalLineStart(newSource, newEnd)))
+            return false;
+
         var local = Parse(newSource[newStart..newEnd]);
         if (local._hasReferenceDefinitions)
         {
@@ -136,20 +141,30 @@ internal sealed partial class MarkdownSemanticSnapshot
             newStart,
             delta);
 
-        var lineStarts = BuildLineStarts(newSource);
+        var prefix = Array.BinarySearch(oldSnapshot._lineStarts, oldStart);
+        var eof = oldEnd == oldSource.Length;
+        var suffix = eof ? oldSnapshot.LineCount : Array.BinarySearch(oldSnapshot._lineStarts, oldEnd);
+        if (prefix < 0 || suffix < prefix) return false;
+        var inserted = local.LineCount - (eof ? 0 : 1);
+        var tail = oldSnapshot.LineCount - suffix;
+        var lineStarts = new int[prefix + inserted + tail];
         var lines = new MarkdownSemanticLine[lineStarts.Length];
-        foreach (var span in spans)
-        {
-            ApplySpanToLines(newSource, lineStarts, lines, span);
-        }
+        Array.Copy(oldSnapshot._lineStarts, lineStarts, prefix);
+        for (int i = 0; i < inserted; i++) lineStarts[prefix + i] = local._lineStarts[i] + newStart;
+        for (int i = 0; i < tail; i++) lineStarts[prefix + inserted + i] = oldSnapshot._lineStarts[suffix + i] + delta;
+        Array.Copy(oldSnapshot._lines, lines, prefix);
+        Array.Copy(local._lines, 0, lines, prefix, inserted);
+        Array.Copy(oldSnapshot._lines, suffix, lines, prefix + inserted, tail);
 
         snapshot = new MarkdownSemanticSnapshot(
             lineStarts,
             lines,
             spans,
             links,
-            BuildSpanLineIndex(newSource, lineStarts, spans),
-            BuildLinkLineIndex(newSource, lineStarts, links),
+            oldSnapshot._spansByLine.Splice(local._spansByLine, prefix, suffix, inserted,
+                newStart, delta, ShiftSpan, oldSnapshot._spans, local._spans, spans),
+            oldSnapshot._linksByLine.Splice(local._linksByLine, prefix, suffix, inserted,
+                newStart, delta, ShiftLink, oldSnapshot._links, local._links, links),
             oldSnapshot._hasReferenceDefinitions);
         window = new MarkdownSemanticIncrementalWindow(oldStart, oldEnd, newStart, newEnd);
         return true;
@@ -162,15 +177,15 @@ internal sealed partial class MarkdownSemanticSnapshot
         out int oldEnd,
         out int newEnd)
     {
-        var sharedLength = Math.Min(oldSource.Length, newSource.Length);
-        start = 0;
-        while (start < sharedLength && oldSource[start] == newSource[start])
-        {
-            start++;
-        }
-
+        start = oldSource.AsSpan().CommonPrefixLength(newSource.AsSpan());
         oldEnd = oldSource.Length;
         newEnd = newSource.Length;
+        while (Math.Min(oldEnd, newEnd) - start >= 64 &&
+               oldSource.AsSpan(oldEnd - 64, 64).SequenceEqual(newSource.AsSpan(newEnd - 64, 64)))
+        {
+            oldEnd -= 64;
+            newEnd -= 64;
+        }
         while (oldEnd > start &&
                newEnd > start &&
                oldSource[oldEnd - 1] == newSource[newEnd - 1])
@@ -198,7 +213,7 @@ internal sealed partial class MarkdownSemanticSnapshot
         oldStart = FindLineStart(oldSource, Math.Max(0, changedStart - leftBudget));
         oldEnd = FindLineEndExclusive(
             oldSource,
-            Math.Min(oldSource.Length, Math.Max(oldChangedEnd, changedStart + rightBudget)));
+            oldChangedEnd + Math.Min(oldSource.Length - oldChangedEnd, rightBudget));
 
         ExpandWindowToCompleteOldSemantics(
             oldSource,
@@ -270,21 +285,58 @@ internal sealed partial class MarkdownSemanticSnapshot
         ref int oldStart,
         ref int oldEnd)
     {
+        // Plain paragraphs have no container span, yet an edit can introduce emphasis,
+        // a lazy quote continuation or a setext heading across many physical lines.
+        // Grow to a paragraph break or an ATX heading before closing over known spans.
+        var starts = oldSnapshot._lineStarts;
+        if (starts.Length == 0) return;
+        var left = FindLineIndex(oldSource, starts, oldStart);
+        var right = oldEnd == oldSource.Length ? starts.Length : FindLineIndex(oldSource, starts, oldEnd);
+        while (left > 0 && !AtBreak(left)) left--;
+        while (right < starts.Length && !AtBreak(right)) right++;
+        oldStart = starts[left];
+        oldEnd = right == starts.Length ? oldSource.Length : starts[right];
+
+        // Only the two boundary rows can contain an item crossing a line-aligned seam.
         while (true)
         {
             var previousStart = oldStart;
             var previousEnd = oldEnd;
-
-            ExpandToOverlappingSemantics(oldSnapshot._spans, ref oldStart, ref oldEnd);
-            ExpandToOverlappingSemantics(oldSnapshot._links, ref oldStart, ref oldEnd);
+            for (int boundary = 0; boundary < 2; boundary++)
+            {
+                var line = boundary == 0 ? left : right - 1;
+                foreach (var span in oldSnapshot.SpansForLine(line))
+                {
+                    oldStart = Math.Min(oldStart, span.Start);
+                    oldEnd = Math.Max(oldEnd, span.End);
+                }
+                foreach (var link in oldSnapshot.LinksForLine(line))
+                {
+                    oldStart = Math.Min(oldStart, link.Start);
+                    oldEnd = Math.Max(oldEnd, link.End);
+                }
+            }
+            if (oldStart == previousStart && oldEnd == previousEnd) return;
             oldStart = FindLineStart(oldSource, oldStart);
             oldEnd = AlignLineEndExclusive(oldSource, oldEnd);
-
-            if (oldStart == previousStart && oldEnd == previousEnd)
-            {
-                return;
-            }
+            left = FindLineIndex(oldSource, starts, oldStart);
+            right = oldEnd == oldSource.Length ? starts.Length : FindLineIndex(oldSource, starts, oldEnd);
         }
+
+        bool AtBreak(int line)
+        {
+            int offset = starts[line];
+            return offset == oldSource.Length ||
+                oldSource[starts[line - 1]] is '\r' or '\n' ||
+                IsAtxHeading(oldSource.AsSpan(offset));
+        }
+    }
+
+    private static bool IsAtxHeading(ReadOnlySpan<char> line)
+    {
+        int count = 0;
+        while (count < line.Length && count < 6 && line[count] == '#') count++;
+        return count > 0 && (count == line.Length || line[count] is ' ' or '\t' or '\n' or '\r');
     }
 
     private static bool ChangeMayAffectFenceState(
@@ -395,48 +447,6 @@ internal sealed partial class MarkdownSemanticSnapshot
             cursor = Math.Min(next, limit);
         }
         return state;
-    }
-
-    private static void ExpandToOverlappingSemantics(
-        IReadOnlyList<MarkdownSemanticSpan> spans,
-        ref int start,
-        ref int end)
-    {
-        foreach (var span in spans)
-        {
-            if (span.End <= start)
-            {
-                continue;
-            }
-            if (span.Start >= end)
-            {
-                break;
-            }
-
-            start = Math.Min(start, span.Start);
-            end = Math.Max(end, span.End);
-        }
-    }
-
-    private static void ExpandToOverlappingSemantics(
-        IReadOnlyList<MarkdownSemanticLink> links,
-        ref int start,
-        ref int end)
-    {
-        foreach (var link in links)
-        {
-            if (link.End <= start)
-            {
-                continue;
-            }
-            if (link.Start >= end)
-            {
-                break;
-            }
-
-            start = Math.Min(start, link.Start);
-            end = Math.Max(end, link.End);
-        }
     }
 
     private static bool WindowOverlapsLink(

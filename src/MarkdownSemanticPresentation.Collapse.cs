@@ -155,6 +155,7 @@ internal sealed partial class MarkdownSemanticPresentation
         private readonly MarkdownSemanticPresentation _owner;
         private int _quotePrefixOffset = -1;
         private int _quoteLevels;
+        private IReadOnlyList<MarkdownCollapseRun> _runs = [];
 
         public SyntaxCollapseElementGenerator(MarkdownSemanticPresentation owner)
         {
@@ -164,6 +165,7 @@ internal sealed partial class MarkdownSemanticPresentation
         public override void StartGeneration(ITextRunConstructionContext context)
         {
             base.StartGeneration(context);
+            _runs = _owner.CollapseRuns;
             _quotePrefixOffset = -1;
             _quoteLevels = 0;
             if (!_owner.IsFullMode ||
@@ -193,6 +195,7 @@ internal sealed partial class MarkdownSemanticPresentation
         {
             _quotePrefixOffset = -1;
             _quoteLevels = 0;
+            _runs = [];
             base.FinishGeneration();
         }
 
@@ -209,7 +212,7 @@ internal sealed partial class MarkdownSemanticPresentation
                 interested = Math.Min(interested, _quotePrefixOffset);
             }
 
-            var runs = _owner.CollapseRuns;
+            var runs = _runs;
             var index = LowerBoundStart(runs, startOffset);
             if (index < runs.Count && runs[index].End > runs[index].Start)
             {
@@ -224,7 +227,7 @@ internal sealed partial class MarkdownSemanticPresentation
             var hasQuotePrefix =
                 offset == _quotePrefixOffset &&
                 _quoteLevels > 0;
-            var runs = _owner.CollapseRuns;
+            var runs = _runs;
             var index = LowerBoundStart(runs, offset);
             if (index < runs.Count && runs[index].Start == offset)
             {

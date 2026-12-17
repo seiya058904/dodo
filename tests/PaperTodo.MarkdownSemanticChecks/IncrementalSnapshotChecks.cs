@@ -9,6 +9,16 @@ internal static class IncrementalSnapshotChecks
     [ModuleInitializer]
     internal static void Run()
     {
+        CheckWindowSeams();
+        var paragraph = string.Concat(Enumerable.Repeat("a line of prose\n", 700));
+        var source = "before\n\n" + paragraph + "last**\n\nafter";
+        AssertEdit(source, source.Insert(8, "**"), "new long emphasis");
+        AssertEdit(source, source.Insert(8, "> "), "new long lazy quote");
+        AssertEdit(source, source.Replace("last**", "last\n==="), "new long setext heading");
+        // Deleting more than the window budget can merge a list across a blank line.
+        var lists = string.Concat(Enumerable.Repeat("> note\n> xyz\n\n- one\n- two\n\nordinary\n\n", 275));
+        foreach (var (offset, length, text) in new[] { (2668, 1021, "# "), (6571, 651, "  "), (1100, 1171, "\n") })
+            AssertEdit(lists, lists.Remove(offset, length).Insert(offset, text), "large deletion across list boundaries");
         CheckSmallDocumentEdit();
         CheckLargePlainEdit();
         CheckExistingLongFenceEdit();
@@ -19,6 +29,32 @@ internal static class IncrementalSnapshotChecks
         CheckNewReferenceDefinitionUpdatesReferences();
         CheckNewLongFenceEdit();
         CheckLargeEditPreservesQuoteLevelLocally();
+    }
+
+    private static void CheckWindowSeams()
+    {
+        foreach (var nl in new[] { "\r", "\n", "\r\n" })
+        {
+            var block = string.Join(nl, "# Head", "", "> quote", "> second", "",
+                "[label](https://example.org) **bold** \\\\* \\* HTTP://example.org", "", "");
+            var source = string.Concat(Enumerable.Repeat(block, 120)) + "tail";
+            var middle = block.Length * 60;
+            var snapshot = MarkdownSemanticSnapshot.Parse(source);
+            foreach (var (at, length, text) in new[]
+            {
+                (0, 0, "first" + nl), (middle, 0, block), (middle, block.Length * 3, ""),
+                (middle + 3, 1, "文😀"), (middle, 0, "~~~" + nl + block + "~~~" + nl),
+                (source.Length, 0, nl), (source.Length - 4, 4, ""), (source.Length, 0, "!")
+            })
+            {
+                var changed = source.Remove(at, length).Insert(at, text);
+                if (!MarkdownSemanticSnapshot.TryParseIncrementalLocal(source, snapshot, changed,
+                        out var actual, out var window) || window.NewEnd - window.NewStart >= changed.Length)
+                    throw new InvalidOperationException("Expected a local splice");
+                AssertEquivalent(MarkdownSemanticSnapshot.Parse(changed), actual, $"seam at {at}, length {length}");
+            }
+        }
+        Console.WriteLine("PASS local line, span and link indexes match full parse at window seams");
     }
 
     private static void CheckSmallDocumentEdit()
@@ -209,7 +245,8 @@ internal static class IncrementalSnapshotChecks
         MarkdownSemanticSnapshot expected,
         MarkdownSemanticSnapshot actual)
     {
-        if (expected.LineCount != actual.LineCount ||
+        if (!expected.LineStarts.SequenceEqual(actual.LineStarts) ||
+            expected.LineCount != actual.LineCount ||
             !expected.Spans.SequenceEqual(actual.Spans) ||
             !expected.Links.SequenceEqual(actual.Links))
         {
@@ -218,7 +255,9 @@ internal static class IncrementalSnapshotChecks
 
         for (var line = 0; line < expected.LineCount; line++)
         {
-            if (!expected.GetLine(line).Equals(actual.GetLine(line)))
+            if (!expected.GetLine(line).Equals(actual.GetLine(line)) ||
+                !expected.SpansForLine(line).SequenceEqual(actual.SpansForLine(line)) ||
+                !expected.LinksForLine(line).SequenceEqual(actual.LinksForLine(line)))
             {
                 return false;
             }

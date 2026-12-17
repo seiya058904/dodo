@@ -18,8 +18,10 @@ internal sealed partial class MarkdownSemanticSnapshot
         {
             if (source[index] != '\\')
             {
+                var next = source.IndexOf('\\', index);
+                if (next < 0) break;
+                index = next;
                 slashRun = 0;
-                continue;
             }
 
             while (protectedRangeIndex < protectedRanges.Length &&

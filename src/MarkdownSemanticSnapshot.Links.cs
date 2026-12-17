@@ -115,7 +115,7 @@ internal sealed partial class MarkdownSemanticSnapshot
         IReadOnlyList<MarkdownSemanticSpan> spans,
         List<MarkdownSemanticLink> links)
     {
-        if (string.IsNullOrEmpty(source))
+        if (!source.Contains("http", StringComparison.OrdinalIgnoreCase))
         {
             return;
         }

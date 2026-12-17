@@ -312,10 +312,10 @@ internal sealed partial class MarkdownSemanticSnapshot
     }
 
     private static void ApplySpanToLines(
-        string source,
-        int[] lineStarts,
         MarkdownSemanticLine[] lines,
-        MarkdownSemanticSpan span)
+        MarkdownSemanticSpan span,
+        int firstLine,
+        int lastLine)
     {
         if (span.Length <= 0 || lines.Length == 0)
         {
@@ -347,9 +347,6 @@ internal sealed partial class MarkdownSemanticSnapshot
             return;
         }
 
-        var firstLine = FindLineIndex(source, lineStarts, span.Start);
-        var lastOffset = Math.Max(span.Start, span.End - 1);
-        var lastLine = FindLineIndex(source, lineStarts, lastOffset);
         for (var line = firstLine; line <= lastLine && line < lines.Length; line++)
         {
             var current = lines[line];
@@ -371,20 +368,14 @@ internal sealed partial class MarkdownSemanticSnapshot
     internal static int[] BuildLineStarts(string source)
     {
         var starts = new List<int>(Math.Max(1, source.Length / 32)) { 0 };
-        for (var index = 0; index < source.Length; index++)
+        var offset = 0;
+        while (offset < source.Length)
         {
-            if (source[index] == '\r')
-            {
-                if (index + 1 < source.Length && source[index + 1] == '\n')
-                {
-                    index++;
-                }
-                starts.Add(index + 1);
-            }
-            else if (source[index] == '\n')
-            {
-                starts.Add(index + 1);
-            }
+            var next = source.AsSpan(offset).IndexOfAny('\r', '\n');
+            if (next < 0) break;
+            offset += next + 1;
+            if (source[offset - 1] == '\r' && offset < source.Length && source[offset] == '\n') offset++;
+            starts.Add(offset);
         }
         return starts.ToArray();
     }

@@ -46,16 +46,15 @@ public sealed partial class PaperWindow
         }
 
         _globalFindMatches.Clear();
-        _globalFindMatches.AddRange(ScanGlobalFindMatches(query));
+        ScanGlobalFindMatches(query, _globalFindMatches);
         _globalFindIndex = ResolveCurrentGlobalFindIndex();
     }
 
-    private List<GlobalFindMatch> ScanGlobalFindMatches(string query)
+    private void ScanGlobalFindMatches(string query, List<GlobalFindMatch> matches)
     {
-        var matches = new List<GlobalFindMatch>();
         if (string.IsNullOrEmpty(query))
         {
-            return matches;
+            return;
         }
 
         var localMatches = new List<PaperFindMatch>();
@@ -68,8 +67,6 @@ public sealed partial class PaperWindow
                 matches.Add(new GlobalFindMatch(source.PaperId, match));
             }
         }
-
-        return matches;
     }
 
     private int ResolveCurrentGlobalFindIndex()
@@ -114,18 +111,15 @@ public sealed partial class PaperWindow
         if (string.Equals(target.PaperId, _paper.Id, StringComparison.Ordinal))
         {
             _findMatches.Clear();
-            _findMatches.AddRange(ScanFindMatches(query));
-            _findMatchIndex = _findMatches.IndexOf(target.Match);
+            // GetBuiltInFindSources emits all items of a paper contiguously.
+            int first = targetIndex;
+            while (first > 0 && _globalFindMatches[first - 1].PaperId == _paper.Id) first--;
+            for (int i = first; i < _globalFindMatches.Count && _globalFindMatches[i].PaperId == _paper.Id; i++)
+                _findMatches.Add(_globalFindMatches[i].Match);
+            _findMatchIndex = targetIndex - first;
             _globalFindIndex = targetIndex;
 
-            if (_findMatchIndex >= 0)
-            {
-                ApplyCurrentFindMatch();
-            }
-            else
-            {
-                ClearAppliedFindSelection();
-            }
+            ApplyCurrentFindMatch();
             UpdateFindCount();
             return;
         }

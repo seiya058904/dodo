@@ -165,9 +165,9 @@ internal static class MarkdownSemanticCollapseLayout
     {
         // HTML 对是“成对区间型”（开标签 + 闭标签一起显隐），与行内 markdown 分隔符一致：
         // 不再为单个 HtmlMarker 建单格候选。先预扫一次建配对索引，供 HtmlContainer 取两端。
-        var openerByStart = new Dictionary<int, int>();
-        var closerByEnd = new Dictionary<int, int>();
-        var containerRanges = new HashSet<(int Start, int End)>();
+        Dictionary<int, int>? openerByStart = null;
+        Dictionary<int, int>? closerByEnd = null;
+        HashSet<(int Start, int End)>? containerRanges = null;
         var spans = snapshot.Spans;
         for (var index = spanFrom; index < spanTo; index++)
         {
@@ -175,7 +175,7 @@ internal static class MarkdownSemanticCollapseLayout
             switch (span.Kind)
             {
                 case MarkdownSemanticSpanKind.HtmlContainer:
-                    containerRanges.Add((span.Start, span.End));
+                    (containerRanges ??= []).Add((span.Start, span.End));
                     break;
 
                 case MarkdownSemanticSpanKind.HtmlMarker when span.Length >= 2 &&
@@ -183,11 +183,11 @@ internal static class MarkdownSemanticCollapseLayout
                     // 闭标签形如 `</…>`：起点处第二个字符是 '/'；否则为开标签。
                     if (source[span.Start] == '<' && source[span.Start + 1] == '/')
                     {
-                        closerByEnd[span.End] = span.Start;
+                        (closerByEnd ??= [])[span.End] = span.Start;
                     }
                     else
                     {
-                        openerByStart[span.Start] = span.End;
+                        (openerByStart ??= [])[span.Start] = span.End;
                     }
                     break;
             }
@@ -222,7 +222,7 @@ internal static class MarkdownSemanticCollapseLayout
             var link = links[index];
             // HTML <a>…</a> 的 anchor 链接：其 [Start,End] 恰与某 HtmlContainer 重合，
             // 开闭标签的塌缩已由该 container 候选接管，跳过以免重复 cell / 双候选翻转。
-            if (containerRanges.Contains((link.Start, link.End)))
+            if (containerRanges != null && containerRanges.Contains((link.Start, link.End)))
             {
                 continue;
             }
@@ -382,12 +382,13 @@ internal static class MarkdownSemanticCollapseLayout
     /// </summary>
     private static MarkdownCollapseCandidate? BuildHtmlPair(
         MarkdownSemanticSpan container,
-        Dictionary<int, int> openerByStart,
-        Dictionary<int, int> closerByEnd,
+        Dictionary<int, int>? openerByStart,
+        Dictionary<int, int>? closerByEnd,
         string source,
         int[] lineStarts)
     {
         if (container.Length <= 0 ||
+            openerByStart == null || closerByEnd == null ||
             !openerByStart.TryGetValue(container.Start, out var openingEnd) ||
             !closerByEnd.TryGetValue(container.End, out var closingStart))
         {

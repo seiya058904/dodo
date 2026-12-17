@@ -90,12 +90,44 @@ internal sealed class MarkdownParagraphRequest : IEquatable<MarkdownParagraphReq
 
 internal static class MarkdownParagraphLayout
 {
+    // Owned by one STA, including all interleaved paragraph iterators on that dispatcher.
+    internal sealed class Resources : IDisposable
+    {
+        private readonly Dictionary<TextFormattingMode, TextFormatter> _formatters = new();
+        private readonly Dictionary<(string, Uri?, FontStyle, FontWeight, FontStretch), Typeface> _faces = new();
+
+        internal TextFormatter Formatter(TextFormattingMode mode)
+        {
+            if (!_formatters.TryGetValue(mode, out var value))
+                _formatters[mode] = value = TextFormatter.Create(mode);
+            return value;
+        }
+
+        internal Typeface Face(MarkdownRunStyle style)
+        {
+            var key = (style.FontFamily, style.FontBaseUri, style.FontStyle, style.FontWeight, style.FontStretch);
+            if (_faces.TryGetValue(key, out var face)) return face;
+            if (_faces.Count >= 64) _faces.Clear();
+            var family = style.FontBaseUri == null ? new FontFamily(style.FontFamily) : new FontFamily(style.FontBaseUri, style.FontFamily);
+            return _faces[key] = new(family, style.FontStyle, style.FontWeight, style.FontStretch);
+        }
+
+        public void Dispose()
+        {
+            foreach (var formatter in _formatters.Values) formatter.Dispose();
+            _formatters.Clear();
+            _faces.Clear();
+        }
+    }
+
     // The worker retains the iterator on its STA. Each yield is a safe cancellation/preemption
     // boundary; TextLine/TextLineBreak/formatter never escape to the UI or another worker.
-    internal static IEnumerable<MarkdownParagraphResult?> Prepare(MarkdownParagraphRequest request)
+    internal static IEnumerable<MarkdownParagraphResult?> Prepare(MarkdownParagraphRequest request, Resources? resources = null)
     {
-        var source = new ParagraphSource(request);
-        using var formatter = TextFormatter.Create(request.FormattingMode);
+        using var owned = resources == null ? new Resources() : null;
+        resources ??= owned!;
+        var source = new ParagraphSource(request, resources);
+        var formatter = resources.Formatter(request.FormattingMode);
         var runCache = new TextRunCache();
         var paragraph = new ParagraphProperties(source.DefaultProperties);
         var drawing = new DrawingGroup();
@@ -147,18 +179,21 @@ internal static class MarkdownParagraphLayout
         internal string Text { get; }
         internal List<LinkRange> Links { get; } = new();
         internal RunProperties DefaultProperties { get; }
-        internal ParagraphSource(MarkdownParagraphRequest request)
+        private int _cursor;
+        internal ParagraphSource(MarkdownParagraphRequest request, Resources resources)
         {
             PixelsPerDip = request.PixelsPerDip;
-            var styles = request.Styles.Select(style => new RunProperties(style) { PixelsPerDip = request.PixelsPerDip }).ToArray();
-            DefaultProperties = styles[0];
+            var styles = new RunProperties?[request.Styles.Count];
+            RunProperties Style(int i) => styles[i] ??= new RunProperties(request.Styles[i], resources)
+                { PixelsPerDip = request.PixelsPerDip };
+            DefaultProperties = Style(0);
             Text = string.Concat(request.Pieces.Select(piece => piece.Text));
             _runs = new (int, int, RunProperties)[request.Pieces.Count];
             var offset = 0;
             for (var i = 0; i < request.Pieces.Count; i++)
             {
                 var piece = request.Pieces[i];
-                _runs[i] = (offset, offset + piece.Text.Length, styles[piece.StyleIndex]);
+                _runs[i] = (offset, offset + piece.Text.Length, Style(piece.StyleIndex));
                 if (piece.LinkIndex >= 0)
                 {
                     if (Links.Count > 0 && Links[^1].End == offset && Links[^1].LinkIndex == piece.LinkIndex)
@@ -171,9 +206,19 @@ internal static class MarkdownParagraphLayout
         public override TextRun GetTextRun(int index)
         {
             if (index >= Text.Length) return new TextEndOfParagraph(1, DefaultProperties);
-            var low = 0; var high = _runs.Length - 1;
-            while (low < high) { var middle = (low + high) / 2; if (_runs[middle].End <= index) low = middle + 1; else high = middle; }
-            var run = _runs[low];
+            if (_runs[_cursor].End == index && _cursor + 1 < _runs.Length) _cursor++;
+            if (index < _runs[_cursor].Start || index >= _runs[_cursor].End)
+            {
+                int low = 0, high = _runs.Length - 1;
+                while (low < high)
+                {
+                    var middle = (low + high) / 2;
+                    if (_runs[middle].End <= index) low = middle + 1;
+                    else high = middle;
+                }
+                _cursor = low;
+            }
+            var run = _runs[_cursor];
             return new TextCharacters(Text, index, run.End - index, run.Properties);
         }
         public override TextSpan<CultureSpecificCharacterBufferRange> GetPrecedingText(int limit) =>
@@ -202,10 +247,9 @@ internal static class MarkdownParagraphLayout
         public override Brush? BackgroundBrush { get; }
         public override CultureInfo CultureInfo { get; }
         public override TextEffectCollection? TextEffects => null;
-        internal RunProperties(MarkdownRunStyle style)
+        internal RunProperties(MarkdownRunStyle style, Resources resources)
         {
-            var family = style.FontBaseUri == null ? new FontFamily(style.FontFamily) : new FontFamily(style.FontBaseUri, style.FontFamily);
-            Typeface = new(family, style.FontStyle, style.FontWeight, style.FontStretch);
+            Typeface = resources.Face(style);
             FontRenderingEmSize = style.FontSize;
             CultureInfo = System.Globalization.CultureInfo.GetCultureInfo(style.Culture);
             TextDecorations = style.Decorations;

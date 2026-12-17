@@ -100,7 +100,6 @@ internal static class RevealChecks
 
         Check("Quote markers reveal per row", () =>
         {
-            const string source = "> alpha\n> beta";
             var caretLine0 = new MarkdownCaretReveal(4, 0);
             True(
                 MarkdownSemanticReveal.RevealMarker(caretLine0, 0, 0, 1, MarkdownSemanticSpanKind.Quote),

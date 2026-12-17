@@ -10,6 +10,7 @@ internal sealed partial class MarkdownSemanticPresentation
     private sealed class SemanticBackgroundRenderer : IBackgroundRenderer
     {
         private readonly MarkdownSemanticPresentation _owner;
+        private Pen? _quotePen;
 
         public SemanticBackgroundRenderer(MarkdownSemanticPresentation owner)
         {
@@ -28,13 +29,7 @@ internal sealed partial class MarkdownSemanticPresentation
 
             var snapshot = _owner.CurrentSnapshot();
             var zoom = _owner.ZoomFactor();
-            var quotePen = new Pen(Theme.QuoteBorderBrush, 3 * zoom);
-            var inlineCodeBuilder = new BackgroundGeometryBuilder
-            {
-                AlignToWholePixels = true,
-                CornerRadius = 3 * zoom,
-                BorderThickness = 0
-            };
+            BackgroundGeometryBuilder? inlineCodeBuilder = null;
 
             var visible = new List<DocumentLine>();
             foreach (var visualLine in textView.VisualLines)
@@ -59,6 +54,10 @@ internal sealed partial class MarkdownSemanticPresentation
                 {
                     if (span.Kind == MarkdownSemanticSpanKind.InlineCode && span.Length > 0)
                     {
+                        inlineCodeBuilder ??= new BackgroundGeometryBuilder
+                        {
+                            AlignToWholePixels = true, CornerRadius = 3 * zoom, BorderThickness = 0
+                        };
                         inlineCodeBuilder.AddSegment(
                             textView,
                             new TextSegment
@@ -71,9 +70,9 @@ internal sealed partial class MarkdownSemanticPresentation
             }
 
             DrawCodeRuns(textView, drawingContext, snapshot, visible, zoom);
-            DrawQuoteRails(textView, drawingContext, document, snapshot, visible, quotePen, zoom);
+            DrawQuoteRails(textView, drawingContext, document, snapshot, visible, zoom);
 
-            var inlineCodeGeometry = inlineCodeBuilder.CreateGeometry();
+            var inlineCodeGeometry = inlineCodeBuilder?.CreateGeometry();
             if (inlineCodeGeometry != null)
             {
                 drawingContext.DrawGeometry(Theme.CodeBrush, null, inlineCodeGeometry);
@@ -149,11 +148,10 @@ internal sealed partial class MarkdownSemanticPresentation
             IDocument document,
             MarkdownSemanticSnapshot snapshot,
             List<DocumentLine> visible,
-            Pen quotePen,
             double zoom)
         {
             var railRows = new List<double[]>(visible.Count);
-            var virtualUnitWidth = MeasureVirtualQuoteUnit(textView);
+            double virtualUnitWidth = 0;
             foreach (var line in visible)
             {
                 railRows.Add(GetQuoteRailXs(
@@ -162,7 +160,7 @@ internal sealed partial class MarkdownSemanticPresentation
                     snapshot,
                     line,
                     zoom,
-                    virtualUnitWidth));
+                    ref virtualUnitWidth));
             }
 
             for (var row = 0; row < visible.Count; row++)
@@ -173,6 +171,12 @@ internal sealed partial class MarkdownSemanticPresentation
                     continue;
                 }
 
+                var brush = Theme.QuoteBorderBrush;
+                if (_quotePen == null || _quotePen.Brush != brush || _quotePen.Thickness != 3 * zoom)
+                {
+                    _quotePen = new Pen(brush, 3 * zoom);
+                    _quotePen.Freeze();
+                }
                 var line = visible[row];
                 var previousRails = row > 0 && visible[row - 1].NextLine == line
                     ? railRows[row - 1]
@@ -194,7 +198,7 @@ internal sealed partial class MarkdownSemanticPresentation
                     }
 
                     drawingContext.DrawLine(
-                        quotePen,
+                        _quotePen,
                         new Point(x, startY),
                         new Point(x, endY));
                 }
@@ -207,7 +211,7 @@ internal sealed partial class MarkdownSemanticPresentation
             MarkdownSemanticSnapshot snapshot,
             DocumentLine line,
             double zoom,
-            double virtualUnitWidth)
+            ref double virtualUnitWidth)
         {
             var semantic = snapshot.GetLine(LineIndex(line));
             if (!semantic.IsQuoted || semantic.QuoteLevel <= 0)
@@ -263,6 +267,7 @@ internal sealed partial class MarkdownSemanticPresentation
                     textView, line, text, container, container.ContentStart,
                     VisualYPosition.TextMiddle, out var point))
                 {
+                    if (virtualUnitWidth == 0) virtualUnitWidth = MeasureVirtualQuoteUnit(textView);
                     // Basic/Enhanced do not insert a gutter; retain their source-based position.
                     for (var level = 0; level < container.MissingQuoteLevels; level++)
                     {
@@ -274,6 +279,7 @@ internal sealed partial class MarkdownSemanticPresentation
             // 防御性兜底：即使某个点暂时无法从 TextView 取得，也保证语义层级不会少画轨道。
             while (rails.Count < semantic.QuoteLevel)
             {
+                if (virtualUnitWidth == 0) virtualUnitWidth = MeasureVirtualQuoteUnit(textView);
                 rails.Add(2.5 * zoom + rails.Count * virtualUnitWidth);
             }
 

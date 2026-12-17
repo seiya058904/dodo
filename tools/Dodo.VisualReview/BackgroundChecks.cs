@@ -40,7 +40,8 @@ internal static partial class Program
             "Controller search overrides persisted models with live editors");
         foreach (var query in new[] { "未保存", "UNSAVEDdraft42" })
         {
-            var matches = (ICollection)Call(todoWindow, "ScanGlobalFindMatches", query)!;
+            Call(todoWindow, "SynchronizeGlobalFindState", query);
+            var matches = (ICollection)typeof(PaperWindow).GetField("_globalFindMatches", Private)!.GetValue(todoWindow)!;
             Require(matches.Count == 2, "Global matching finds both papers for " + query);
         }
         windows.Remove(note.Id);

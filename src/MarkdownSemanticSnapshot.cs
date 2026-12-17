@@ -151,6 +151,37 @@ internal sealed partial class MarkdownSemanticSnapshot
             _ranges = ranges;
         }
 
+        private int Offset(int line) => line == _ranges.Length ? _items.Length : _ranges[line].Start;
+
+        // The local parse ends in a synthetic empty line at a non-EOF seam. Exclude it.
+        public MarkdownLineIndex<T> Splice(MarkdownLineIndex<T> local, int prefix, int removedEnd,
+            int inserted, int start, int delta, Func<T, int, T> shift,
+            T[] oldEntries, T[] localEntries, T[] mergedEntries)
+        {
+            int left = Offset(prefix), right = Offset(removedEnd), middle = local.Offset(inserted);
+            int itemDelta = left + middle - right;
+            var ranges = new MarkdownLineIndexRange[prefix + inserted + _ranges.Length - removedEnd];
+            Array.Copy(_ranges, ranges, prefix);
+            for (int i = 0; i < inserted; i++)
+            {
+                var range = local._ranges[i];
+                ranges[prefix + i] = new(left + range.Start, range.Count);
+            }
+            for (int i = removedEnd; i < _ranges.Length; i++)
+            {
+                var range = _ranges[i];
+                ranges[prefix + inserted + i - removedEnd] = new(itemDelta + range.Start, range.Count);
+            }
+            if (_items == oldEntries && local._items == localEntries)
+                return new(mergedEntries, ranges);
+
+            var items = new T[_items.Length + itemDelta];
+            Array.Copy(_items, items, left);
+            for (int i = 0; i < middle; i++) items[left + i] = shift(local._items[i], start);
+            for (int i = right; i < _items.Length; i++) items[i + itemDelta] = shift(_items[i], delta);
+            return new(items, ranges);
+        }
+
         public ReadOnlySpan<T> ForLine(int zeroBasedLine)
         {
             if ((uint)zeroBasedLine >= (uint)_ranges.Length)
@@ -265,11 +296,6 @@ internal sealed partial class MarkdownSemanticSnapshot
         links.Sort(CompareSemanticLinks);
 
         var lines = new MarkdownSemanticLine[lineStarts.Length];
-        foreach (var span in spans)
-        {
-            ApplySpanToLines(source, lineStarts, lines, span);
-        }
-
         var spanArray = spans.ToArray();
         var linkArray = links.ToArray();
         return new MarkdownSemanticSnapshot(
@@ -277,8 +303,9 @@ internal sealed partial class MarkdownSemanticSnapshot
             lines,
             spanArray,
             linkArray,
-            BuildSpanLineIndex(source, lineStarts, spanArray),
-            BuildLinkLineIndex(source, lineStarts, linkArray),
+            BuildLineIndex(lineStarts, spanArray, static s => (s.Start, s.End),
+                (span, first, last) => ApplySpanToLines(lines, span, first, last)),
+            BuildLineIndex(lineStarts, linkArray, static l => (l.Start, l.End)),
             hasReferenceDefinitions);
     }
 
@@ -354,150 +381,52 @@ internal sealed partial class MarkdownSemanticSnapshot
             : StringComparer.Ordinal.Compare(left.Url, right.Url);
     }
 
-    private static MarkdownLineIndex<MarkdownSemanticSpan> BuildSpanLineIndex(
-        string source,
-        int[] lineStarts,
-        IReadOnlyList<MarkdownSemanticSpan> spans)
+    // Source order makes the first-line cursor monotone. Nested ranges can end in any order.
+    private static MarkdownLineIndex<T> BuildLineIndex<T>(
+        int[] lineStarts, T[] entries, Func<T, (int Start, int End)> bounds,
+        Action<T, int, int>? apply = null)
     {
         var ranges = new MarkdownLineIndexRange[lineStarts.Length];
-        if (lineStarts.Length == 0 || spans.Count == 0)
-        {
-            return new MarkdownLineIndex<MarkdownSemanticSpan>(
-                Array.Empty<MarkdownSemanticSpan>(),
-                ranges);
-        }
+        if (entries.Length == 0) return new(entries, ranges);
 
         var positions = ArrayPool<int>.Shared.Rent(lineStarts.Length);
-        var lineBounds = ArrayPool<int>.Shared.Rent(spans.Count * 2);
+        var lineBounds = ArrayPool<int>.Shared.Rent(entries.Length * 2);
         try
         {
             Array.Clear(positions, 0, lineStarts.Length);
-            var itemCount = 0;
-            for (var index = 0; index < spans.Count; index++)
+            var first = 0;
+            var singleLine = true;
+            for (var i = 0; i < entries.Length; i++)
             {
-                var span = spans[index];
-                var boundIndex = index * 2;
-                if (span.Length <= 0)
-                {
-                    lineBounds[boundIndex] = -1;
-                    continue;
-                }
-
-                var first = FindLineIndex(source, lineStarts, span.Start);
-                var last = FindLineIndex(source, lineStarts, Math.Max(span.Start, span.End - 1));
-                lineBounds[boundIndex] = first;
-                lineBounds[boundIndex + 1] = last;
-                for (var line = first; line <= last && line < lineStarts.Length; line++)
-                {
-                    positions[line]++;
-                    itemCount++;
-                }
+                var (start, end) = bounds(entries[i]);
+                while (first + 1 < lineStarts.Length && lineStarts[first + 1] <= start) first++;
+                var last = first;
+                if (end <= start) last--;
+                else while (last + 1 < lineStarts.Length && lineStarts[last + 1] < end) last++;
+                singleLine &= first == last;
+                lineBounds[2 * i] = first;
+                lineBounds[2 * i + 1] = last;
+                apply?.Invoke(entries[i], first, last);
+                for (var line = first; line <= last; line++) positions[line]++;
             }
 
             var offset = 0;
             for (var line = 0; line < ranges.Length; line++)
             {
                 var count = positions[line];
-                ranges[line] = new MarkdownLineIndexRange(offset, count);
+                ranges[line] = new(offset, count);
                 positions[line] = offset;
                 offset += count;
             }
 
-            var items = new MarkdownSemanticSpan[itemCount];
-            for (var index = 0; index < spans.Count; index++)
+            if (singleLine) return new(entries, ranges);
+            var items = new T[offset];
+            for (var i = 0; i < entries.Length; i++)
             {
-                var boundIndex = index * 2;
-                var first = lineBounds[boundIndex];
-                if (first < 0)
-                {
-                    continue;
-                }
-
-                var last = lineBounds[boundIndex + 1];
-                var span = spans[index];
-                for (var line = first; line <= last && line < lineStarts.Length; line++)
-                {
-                    items[positions[line]++] = span;
-                }
+                for (var line = lineBounds[2 * i]; line <= lineBounds[2 * i + 1]; line++)
+                    items[positions[line]++] = entries[i];
             }
-
-            return new MarkdownLineIndex<MarkdownSemanticSpan>(items, ranges);
-        }
-        finally
-        {
-            ArrayPool<int>.Shared.Return(lineBounds);
-            ArrayPool<int>.Shared.Return(positions);
-        }
-    }
-
-    private static MarkdownLineIndex<MarkdownSemanticLink> BuildLinkLineIndex(
-        string source,
-        int[] lineStarts,
-        IReadOnlyList<MarkdownSemanticLink> links)
-    {
-        var ranges = new MarkdownLineIndexRange[lineStarts.Length];
-        if (lineStarts.Length == 0 || links.Count == 0)
-        {
-            return new MarkdownLineIndex<MarkdownSemanticLink>(
-                Array.Empty<MarkdownSemanticLink>(),
-                ranges);
-        }
-
-        var positions = ArrayPool<int>.Shared.Rent(lineStarts.Length);
-        var lineBounds = ArrayPool<int>.Shared.Rent(links.Count * 2);
-        try
-        {
-            Array.Clear(positions, 0, lineStarts.Length);
-            var itemCount = 0;
-            for (var index = 0; index < links.Count; index++)
-            {
-                var link = links[index];
-                var boundIndex = index * 2;
-                if (link.Length <= 0)
-                {
-                    lineBounds[boundIndex] = -1;
-                    continue;
-                }
-
-                var first = FindLineIndex(source, lineStarts, link.Start);
-                var last = FindLineIndex(source, lineStarts, Math.Max(link.Start, link.End - 1));
-                lineBounds[boundIndex] = first;
-                lineBounds[boundIndex + 1] = last;
-                for (var line = first; line <= last && line < lineStarts.Length; line++)
-                {
-                    positions[line]++;
-                    itemCount++;
-                }
-            }
-
-            var offset = 0;
-            for (var line = 0; line < ranges.Length; line++)
-            {
-                var count = positions[line];
-                ranges[line] = new MarkdownLineIndexRange(offset, count);
-                positions[line] = offset;
-                offset += count;
-            }
-
-            var items = new MarkdownSemanticLink[itemCount];
-            for (var index = 0; index < links.Count; index++)
-            {
-                var boundIndex = index * 2;
-                var first = lineBounds[boundIndex];
-                if (first < 0)
-                {
-                    continue;
-                }
-
-                var last = lineBounds[boundIndex + 1];
-                var link = links[index];
-                for (var line = first; line <= last && line < lineStarts.Length; line++)
-                {
-                    items[positions[line]++] = link;
-                }
-            }
-
-            return new MarkdownLineIndex<MarkdownSemanticLink>(items, ranges);
+            return new(items, ranges);
         }
         finally
         {

@@ -62,6 +62,8 @@ internal sealed class MarkdownLayoutWorker : IDisposable
         finally { Interlocked.Decrement(ref _outstanding); }
     }
 
+    private readonly MarkdownParagraphLayout.Resources _resources = new();
+
     private void Run()
     {
         try
@@ -75,6 +77,7 @@ internal sealed class MarkdownLayoutWorker : IDisposable
         {
             _lifetime.Cancel();
             foreach (var job in _jobs.Values.ToArray()) Retire(job, null, null);
+            _resources.Dispose();
             _stopped.TrySetResult();
         }
     }
@@ -126,7 +129,7 @@ internal sealed class MarkdownLayoutWorker : IDisposable
         }
         try
         {
-            job.Steps ??= MarkdownParagraphLayout.Prepare(job.Request).GetEnumerator();
+            job.Steps ??= MarkdownParagraphLayout.Prepare(job.Request, _resources).GetEnumerator();
             MarkdownParagraphResult? result = null;
             var cancelled = false;
             var turnStarted = Stopwatch.GetTimestamp();

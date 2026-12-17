@@ -7,12 +7,14 @@ internal sealed partial class MarkdownSemanticSnapshot
         List<MarkdownSemanticSpan> spans,
         List<MarkdownSemanticLink> links)
     {
-        var multilineHtml = spans
-            .Where(span =>
-                span.Kind == MarkdownSemanticSpanKind.HtmlContainer &&
+        List<MarkdownSemanticSpan>? multilineHtml = null;
+        foreach (var span in spans)
+        {
+            if (span.Kind == MarkdownSemanticSpanKind.HtmlContainer &&
                 ContainsLineBreak(source, span.Start, span.Length))
-            .ToArray();
-        if (multilineHtml.Length == 0)
+                (multilineHtml ??= []).Add(span);
+        }
+        if (multilineHtml == null)
         {
             return;
         }
