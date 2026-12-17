@@ -1,3 +1,4 @@
+using System.Security.Cryptography;
 using System.Windows;
 
 namespace PaperTodo;
@@ -11,8 +12,8 @@ public sealed partial class AppController
     private SaveFailureDialog? _saveFailureDialog;
     private long? _dismissedSaveFailureRevision;
     private string? _dismissedSaveFailureSignature;
-    private string? _lastSaveFailureJson;
-    private string? _dismissedSaveFailureJson;
+    private string? _lastSaveFailureHash;
+    private string? _dismissedSaveFailureHash;
 
     private static string SaveFailureSignature(Exception error) =>
         error.GetType().FullName + ":" + error.Message;
@@ -26,21 +27,21 @@ public sealed partial class AppController
             _windows.Values.Any(window => window.HasPendingMarkdownContentForSave)) return;
 
         _lastSaveFailure = null;
-        _lastSaveFailureJson = null;
+        _lastSaveFailureHash = null;
         _dismissedSaveFailureRevision = null;
         _dismissedSaveFailureSignature = null;
-        _dismissedSaveFailureJson = null;
+        _dismissedSaveFailureHash = null;
         RefreshSaveFailureStatus();
         if (!_exitRequested) _saveFailureDialog?.Close();
     }
 
-    private void HandleSaveFailure(Exception error, long? failedVersion = null, string? json = null)
+    private void HandleSaveFailure(Exception error, long? failedVersion = null, byte[]? json = null)
     {
         if (IsExiting || failedVersion is long version &&
             (version != _saveVersion || version <= _lastSuccessfulSaveVersion)) return;
 
         _lastSaveFailure = error;
-        _lastSaveFailureJson = json;
+        _lastSaveFailureHash = json == null ? null : Convert.ToHexString(SHA256.HashData(json));
         if (!_exitRequested) ArmSaveRetryIfNeeded(failedVersion);
         RefreshSaveFailureStatus();
         QueueSaveFailurePrompt();
@@ -49,7 +50,7 @@ public sealed partial class AppController
     private bool ShouldPromptSaveFailure => !IsExiting && !_exitRequested &&
         _lastSaveFailure != null &&
         (_dismissedSaveFailureRevision != _stateRevision ||
-         _dismissedSaveFailureJson != _lastSaveFailureJson ||
+         _dismissedSaveFailureHash != _lastSaveFailureHash ||
          _dismissedSaveFailureSignature != SaveFailureSignature(_lastSaveFailure));
 
     private void QueueSaveFailurePrompt()
@@ -63,7 +64,7 @@ public sealed partial class AppController
                 while (ShouldPromptSaveFailure)
                 {
                     var error = _lastSaveFailure!;
-                    var json = _lastSaveFailureJson;
+                    var hash = _lastSaveFailureHash;
                     var revision = _stateRevision;
                     var choice = ShowSaveFailureDialog(exiting: false);
                     if (IsExiting || _exitRequested || _lastSaveFailure == null) return;
@@ -77,7 +78,7 @@ public sealed partial class AppController
                         // retries continue quietly; new edits or a different error prompt again.
                         _dismissedSaveFailureRevision = revision;
                         _dismissedSaveFailureSignature = SaveFailureSignature(error);
-                        _dismissedSaveFailureJson = json;
+                        _dismissedSaveFailureHash = hash;
                     }
                 }
             }

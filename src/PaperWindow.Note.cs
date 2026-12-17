@@ -1587,7 +1587,9 @@ public sealed partial class PaperWindow
             candidates.AddRange(
                 (Environment.GetEnvironmentVariable("PATH") ?? "")
                     .Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries)
-                    .Select(path => Path.Combine(path.Trim(), fileName)));
+                    .Select(path => path.Trim().Trim('"'))
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .Select(path => Path.Combine(path, fileName)));
         }
 
         var programFiles = Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles);

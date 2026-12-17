@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
+using System.Windows.Input;
 using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using PaperTodo;
@@ -11,6 +12,18 @@ internal static class BackupProgressChecks
 {
     internal static async Task Run()
     {
+        var owner = new Window { ShowInTaskbar = false, Width = 120, Height = 80 };
+        owner.Show();
+        if (PaperNoticeDialog.ResolveDialogOwner(owner) != owner) throw new InvalidOperationException("Lost live owner");
+        owner.Close();
+        using var escape = new CancellationTokenSource();
+        var prompt = new BackupProgressWindow(owner, escape, "Backup", "Cancel", "Cancelling");
+        prompt.Show();
+        prompt.RaiseEvent(new KeyEventArgs(Keyboard.PrimaryDevice, PresentationSource.FromVisual(prompt)!, 0, Key.Escape)
+            { RoutedEvent = Keyboard.PreviewKeyDownEvent });
+        if (prompt.Owner != null || !escape.IsCancellationRequested)
+            throw new InvalidOperationException("Closed owner or Escape handling failed");
+        prompt.Finish();
         var root = AppPaths.DataDirectory;
         var store = new StateStore(root, DurableAtomicFileWriter.Shared);
         using var images = new NoteImageStore(Path.Combine(root, "note-assets.lmdb"));
@@ -83,6 +96,13 @@ internal static class BackupProgressChecks
         }
     }
 
+    private static IEnumerable<Button> Buttons(DependencyObject root)
+    {
+        if (root is Button button) yield return button;
+        foreach (var child in LogicalTreeHelper.GetChildren(root).OfType<DependencyObject>())
+            foreach (var nested in Buttons(child)) yield return nested;
+    }
+
     private sealed class UiCancelProgress(BackupProgressWindow window, BackupStage target) : IProgress<BackupStage>
     {
         public void Report(BackupStage stage)
@@ -90,8 +110,7 @@ internal static class BackupProgressChecks
             if (stage != target) return;
             window.Dispatcher.Invoke(() =>
             {
-                var panel = (StackPanel)window.Content;
-                var button = panel.Children.OfType<Button>().Single();
+                var button = Buttons(window).Single();
                 button.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             });
         }

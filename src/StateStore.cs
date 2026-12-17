@@ -230,13 +230,14 @@ public sealed class StateStore
 
     private readonly SemaphoreSlim _writeLock = new(1, 1);
     private long _latestWrittenVersion = 0;
-    private bool _writesSuppressed;
+    private volatile bool _writesSuppressed;
 
     internal void SuppressFurtherWrites()
     {
+        // Reject queued writers before draining the one already inside the gate.
+        _writesSuppressed = true;
         _writeLock.Wait();
-        try { _writesSuppressed = true; }
-        finally { _writeLock.Release(); }
+        _writeLock.Release();
     }
 
     internal void WithBackupSnapshot(Action capture)
@@ -262,7 +263,19 @@ public sealed class StateStore
         return JsonSerializer.Serialize(state, JsonOptions);
     }
 
-    public void SaveJsonSync(string json, long version)
+    internal byte[] SerializeStateUtf8(AppState state)
+    {
+        PrepareForSave(state);
+        return JsonSerializer.SerializeToUtf8Bytes(state, JsonOptions);
+    }
+
+    public void SaveJsonSync(string json, long version) =>
+        SaveJsonUtf8Sync(Encoding.UTF8.GetBytes(json), version);
+
+    public Task SaveJsonAsync(string json, long version) =>
+        SaveJsonUtf8Async(Encoding.UTF8.GetBytes(json), version);
+
+    internal void SaveJsonUtf8Sync(byte[] json, long version)
     {
         _writeLock.Wait();
         try
@@ -280,16 +293,16 @@ public sealed class StateStore
         }
     }
 
-    public async Task SaveJsonAsync(string json, long version)
+    internal async Task SaveJsonUtf8Async(byte[] json, long version)
     {
-        await _writeLock.WaitAsync();
+        await _writeLock.WaitAsync().ConfigureAwait(false);
         try
         {
             if (_writesSuppressed || version < _latestWrittenVersion)
             {
                 return;
             }
-            await Task.Run(() => WriteJsonInternal(json));
+            await Task.Run(() => WriteJsonInternal(json)).ConfigureAwait(false);
             _latestWrittenVersion = version;
         }
         finally
@@ -311,8 +324,8 @@ public sealed class StateStore
                 return false;
             }
 
-            if (TryReadValidatedStateBytes(BackupPath, out var backupBytes) &&
-                primaryBytes.AsSpan().SequenceEqual(backupBytes))
+            // Equality to the validated primary also proves validity. No second JSON graph.
+            if (File.Exists(BackupPath) && primaryBytes.AsSpan().SequenceEqual(File.ReadAllBytes(BackupPath)))
             {
                 return true;
             }
@@ -320,9 +333,7 @@ public sealed class StateStore
             _atomicWriter.Write(
                 BackupPath,
                 primaryBytes,
-                tempPath =>
-                    TryReadValidatedStateBytes(tempPath, out var writtenBytes) &&
-                    primaryBytes.AsSpan().SequenceEqual(writtenBytes));
+                tempPath => primaryBytes.AsSpan().SequenceEqual(File.ReadAllBytes(tempPath)));
             return true;
         }
         catch
@@ -335,10 +346,10 @@ public sealed class StateStore
         }
     }
 
-    private void WriteJsonInternal(string json)
+    private void WriteJsonInternal(byte[] json)
     {
         var preserveRecoverySources = PreserveRecoveredLoadFilesIfNeeded();
-        _atomicWriter.Write(FilePath, Encoding.UTF8.GetBytes(json));
+        _atomicWriter.Write(FilePath, json);
 
         if (preserveRecoverySources)
         {

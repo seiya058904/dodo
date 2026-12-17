@@ -14,7 +14,7 @@ internal sealed class SaveFailureDialog : Window
     internal SaveFailureDialog(Exception error, bool exiting, Style buttonStyle)
     {
         Title = Strings.Get("SaveFailureTitle");
-        Width = Math.Min(480, SystemParameters.WorkArea.Width - 32);
+        Width = Math.Min(512, SystemParameters.WorkArea.Width - 32);
         MaxHeight = Math.Max(200, SystemParameters.WorkArea.Height - 32);
         SizeToContent = SizeToContent.Height;
         WindowStyle = WindowStyle.None;
@@ -40,7 +40,7 @@ internal sealed class SaveFailureDialog : Window
         var message = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            MaxHeight = Math.Max(80, MaxHeight - 160),
+            MaxHeight = Math.Max(80, MaxHeight - 192),
             Content = new TextBlock
             {
                 Text = Strings.Format(exiting ? "ExitSaveFailureMessage" : "SaveFailureMessage", error.Message),
@@ -62,12 +62,7 @@ internal sealed class SaveFailureDialog : Window
         Loaded += (_, _) => dismiss.Focus();
         Grid.SetRow(buttons, 2);
         layout.Children.Add(buttons);
-        Content = new Border
-        {
-            Background = Theme.PaperBrush, BorderBrush = Theme.PaperBorderBrush,
-            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(20), Child = layout
-        };
+        Content = PaperNoticeDialog.CreateCard(this, layout);
 
         Button AddButton(string key, SaveFailureChoice choice)
         {

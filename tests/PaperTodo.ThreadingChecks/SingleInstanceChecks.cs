@@ -53,6 +53,12 @@ internal static partial class Program
             if (args[0] == "throw") throw new InvalidOperationException("command failure");
             return args[0] == "success";
         });
+        using (var oversized = new NamedPipeClientStream(".", name, PipeDirection.Out, PipeOptions.Asynchronous))
+        {
+            oversized.Connect(5000);
+            oversized.Write(Encoding.UTF8.GetBytes(new string('A', 65537) + "\n"));
+        }
+        Assert(helper.SignalPrimaryInstance([new string('x', 65536)]) == 2, "oversized command sent");
         Assert(helper.SignalPrimaryInstance(["success"], waitForResult: true) == 0, "actual success was lost");
         Assert(helper.SignalPrimaryInstance(["denied"], waitForResult: true) == 1, "refusal reported success");
         Assert(helper.SignalPrimaryInstance(["throw"], waitForResult: true) == 1, "exception reported success");

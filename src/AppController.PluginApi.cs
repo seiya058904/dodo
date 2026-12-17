@@ -119,14 +119,14 @@ public sealed partial class AppController
         MarkDirty();
         var committedStateRevision = Interlocked.Read(ref _stateRevision);
         long? attemptedVersion = null;
-        string? json = null;
+        byte[]? json = null;
         try
         {
             var version = Interlocked.Increment(ref _saveVersion);
             NotifyPluginEventMutationStampChanged();
             attemptedVersion = version;
-            json = _store.SerializeState(State);
-            _store.SaveJsonSync(json, version);
+            json = _store.SerializeStateUtf8(State);
+            _store.SaveJsonUtf8Sync(json, version);
             if (!hasPendingMarkdown && !IsExiting && !_exitRequested)
             {
                 TryReleaseUnreferencedImageCache();

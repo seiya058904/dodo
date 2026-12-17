@@ -9,6 +9,36 @@ namespace PaperTodo;
 
 internal static class PaperNoticeDialog
 {
+    internal static Window? ResolveDialogOwner(Window? candidate) =>
+        candidate is { IsLoaded: true, IsVisible: true } && PresentationSource.FromVisual(candidate) != null
+            ? candidate : null;
+
+    internal static MessageBoxResult ShowMessage(Window? candidate, string text, string title,
+        MessageBoxButton buttons, MessageBoxImage icon, MessageBoxResult defaultResult = MessageBoxResult.None) =>
+        ResolveDialogOwner(candidate) is { } owner
+            ? MessageBox.Show(owner, text, title, buttons, icon, defaultResult)
+            : MessageBox.Show(text, title, buttons, icon, defaultResult);
+
+    internal static Border CreateCard(Window window, UIElement content)
+    {
+        var card = new Border
+        {
+            Background = Theme.PaperBrush, BorderBrush = Theme.PaperBorderBrush,
+            BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(10),
+            Margin = new Thickness(16), Padding = new Thickness(20), Child = content,
+            Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 2, Opacity = 0.22 }
+        };
+        card.MouseLeftButtonDown += (_, e) =>
+        {
+            if (e.ButtonState != MouseButtonState.Pressed || !window.IsVisible) return;
+            for (var node = e.OriginalSource as Visual; node != null && node != card;
+                 node = VisualTreeHelper.GetParent(node) as Visual)
+                if (node is ButtonBase or ScrollViewer) return;
+            window.DragMove();
+        };
+        return card;
+    }
+
     public static void Show(Window owner, string titleText, string messageText)
     {
         _ = ShowCore(

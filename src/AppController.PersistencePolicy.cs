@@ -35,17 +35,14 @@ public sealed partial class AppController
         TryRefreshStateBackup();
     }
 
+    // Only the UI dispatcher schedules refreshes. StateStore serializes them with saves,
+    // handles failures and closes the write gate during teardown.
+    private Task? _backupRefresh;
+
     private void TryRefreshStateBackup()
     {
-        try
-        {
-            _store.TryRefreshBackupFromPrimary();
-        }
-        catch
-        {
-            // Backup refresh is an independent safety layer. A failed snapshot must never stop
-            // normal primary autosave or make startup/long-running sessions unusable.
-        }
+        if (IsExiting || _exitRequested || _backupRefresh is { IsCompleted: false }) return;
+        _backupRefresh = Task.Run(_store.TryRefreshBackupFromPrimary);
     }
 
     private void StopStateBackupPolicy()

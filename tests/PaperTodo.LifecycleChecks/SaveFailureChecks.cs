@@ -114,6 +114,10 @@ internal static class SaveFailureChecks
                 var prompt = ChoosePrompt(_ => controller.ExitForSystemShutdown());
                 controller.Exit();
                 await prompt;
+                writer.Fail = false;
+                var before = File.ReadAllBytes(store.FilePath);
+                store.SaveJsonUtf8Sync("{}"u8.ToArray(), long.MaxValue);
+                Require(before.SequenceEqual(File.ReadAllBytes(store.FilePath)), "shutdown allowed new writes");
             }
             else
             {
@@ -161,7 +165,7 @@ internal static class SaveFailureChecks
                 RetryFromTray(controller);
                 await Until(() => !HasUnsavedReminder(controller), "manual tray retry");
                 Require(store.Load().Papers[0].Content == note.Text, "manual retry did not save latest editor text");
-                Call(controller, "HandleSaveFailure", new IOException("late old failure"), oldVersion, "old snapshot");
+                Call(controller, "HandleSaveFailure", new IOException("late old failure"), oldVersion, "old snapshot"u8.ToArray());
                 await Idle();
                 Require(!HasUnsavedReminder(controller), "old failure resurrected a resolved warning");
 

@@ -114,23 +114,23 @@ internal sealed class DurableAtomicFileWriter : IDurableAtomicFileWriter
         }
 
         _faultInjector?.Invoke(DurableAtomicWriteStage.BeforeReplace, targetPath);
-        ReplaceWithRetry(tempPath, targetPath);
+        ReplaceWithRetry(() => _fileOperations.Replace(tempPath, targetPath), _fileOperations.Delay);
     }
 
-    private void ReplaceWithRetry(string tempPath, string targetPath)
+    internal static void ReplaceWithRetry(Action replace, Action<TimeSpan> delay)
     {
         for (var attempt = 1; ; attempt++)
         {
             try
             {
-                _fileOperations.Replace(tempPath, targetPath);
+                replace();
                 return;
             }
             catch (Exception ex) when (
                 attempt < ReplaceAttemptCount &&
                 IsRetryableReplaceFailure(ex))
             {
-                _fileOperations.Delay(ReplaceRetryDelay);
+                delay(ReplaceRetryDelay);
             }
         }
     }

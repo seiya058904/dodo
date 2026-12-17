@@ -20,7 +20,7 @@ public sealed partial class PaperWindow
                 CheckPathExists = true,
                 FileName = PaperMarkdownExportService.SuggestedFileName(_controller.PaperDisplayTitle(_paper))
             };
-            if (dialog.ShowDialog(this) != true) return;
+            if (dialog.ShowDialog(this) != true || IsClosed) return;
             // A modal dialog can pump external commands. Recheck the body before committing.
             if (!PaperMarkdownExportService.CanExport(_paper)) return;
             CommitPendingMarkdownContentForSave();
@@ -28,7 +28,7 @@ public sealed partial class PaperWindow
         }
         catch (Exception ex)
         {
-            MessageBox.Show(this, Strings.Format("ExportMarkdownFailureMessage", ex.Message),
+            PaperNoticeDialog.ShowMessage(this, Strings.Format("ExportMarkdownFailureMessage", ex.Message),
                 Strings.Get("ExportMarkdownFailureTitle"), MessageBoxButton.OK, MessageBoxImage.Warning);
         }
     }

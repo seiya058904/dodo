@@ -18,9 +18,9 @@ internal static partial class Program
     [STAThread]
     private static int Main(string[] args)
     {
-        if (args.Length != 3 || args[0] is not ("zh-CN" or "en-US") || args[1] is not ("light" or "dark"))
+        if (args.Length != 3 || args[0] is not ("zh-CN" or "en-US" or "ja-JP" or "ko-KR") || args[1] is not ("light" or "dark"))
         {
-            Console.Error.WriteLine("Usage: Dodo.VisualReview <zh-CN|en-US> <light|dark> <output-directory>");
+            Console.Error.WriteLine("Usage: Dodo.VisualReview <zh-CN|en-US|ja-JP|ko-KR> <light|dark> <output-directory>");
             return 2;
         }
         // UiLanguages is intentionally restart-scoped. Each invocation has its own language.
@@ -108,6 +108,17 @@ internal static partial class Program
         Set(controller, "_settingsWindow", settings);
         settings.Content = Call(controller, "BuildSettingsSidebarWindowContent", settings);
         SaveWindow(settings, 1040, 760, Path.Combine(output, prefix + "-settings.png"));
+        using var cancellation = new CancellationTokenSource();
+        var progress = (BackupProgressWindow)Call(controller, "CreateBackupProgress", cancellation)!;
+        progress.SetStage((string)Call(controller, "BackupStageText", BackupStage.Validate)!);
+        var failure = new SaveFailureDialog(new IOException("data.json"), true,
+            (Style)typeof(AppController).GetMethod("BuildDialogButtonStyle", BindingFlags.NonPublic | BindingFlags.Static)!.Invoke(null, null)!);
+        foreach (var (dialog, name) in new (Window, string)[] { (progress, "backup"), (failure, "save-failure") })
+        {
+            var card = (FrameworkElement)dialog.Content;
+            card.Measure(new Size(dialog.Width, double.PositiveInfinity));
+            SaveWindow(dialog, dialog.Width, card.DesiredSize.Height, Path.Combine(output, prefix + "-" + name + ".png"));
+        }
         VerifyBackgroundCompatibility(controller, todoWindow, noteWindow, todo, note, settings);
         foreach (Window window in Application.Current.Windows)
             if (window.IsVisible || new WindowInteropHelper(window).Handle != IntPtr.Zero)
@@ -117,7 +128,7 @@ internal static partial class Program
             "No Show, Activate, native HWND, input, clipboard, application startup or production data access.\n" +
             "The narrow-count crop is the real docked content grid, not the full docked HWND.\n" +
             "Offscreen rendering does not verify native material, real DPI transitions, dragging, hover or window handoff.\n");
-        Console.WriteLine(prefix + ": 5 actual WPF PNGs rendered without native windows in " + output);
+        Console.WriteLine(prefix + ": 7 actual WPF PNGs rendered without native windows in " + output);
     }
 
     private static void SaveWindow(Window window, double width, double height, string path)

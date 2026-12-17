@@ -32,6 +32,7 @@ var checks = new (string Name, Action Run)[]
     ("primary-save-faults-keep-a-loadable-generation", PrimarySaveFaultsKeepALoadableGeneration),
     ("backup-refresh-fault-keeps-old-backup", BackupRefreshFaultKeepsOldBackup),
     ("corrupt-primary-never-refreshes-backup", CorruptPrimaryNeverRefreshesBackup),
+    ("utf8-save-and-backup-share-write-gate", Utf8SaveAndBackupShareWriteGate),
     ("older-save-version-cannot-overwrite-newer", OlderSaveVersionCannotOverwriteNewer),
     ("backup-recovery-is-preserved-until-normal-save", BackupRecoveryIsPreservedUntilNormalSave),
     ("plugin-data-uses-one-normal-file", PluginDataUsesOneNormalFile),
@@ -148,6 +149,37 @@ static void CorruptPrimaryNeverRefreshesBackup()
     File.WriteAllBytes(store.FilePath, Enumerable.Repeat((byte)0, 4096).ToArray());
     Assert(!store.TryRefreshBackupFromPrimary(), "corrupt primary was accepted for backup refresh");
     Assert(ReadTheme(store.BackupPath) == "light", "healthy backup changed after corrupt primary");
+}
+
+static void Utf8SaveAndBackupShareWriteGate()
+{
+    using var scope = new TempDirectory();
+    using var entered = new ManualResetEventSlim();
+    using var release = new ManualResetEventSlim();
+    var writer = new DurableAtomicFileWriter((stage, path) =>
+    {
+        if (stage != DurableAtomicWriteStage.BeforeReplace || !path.EndsWith("data.backup.json")) return;
+        entered.Set();
+        if (!release.Wait(TimeSpan.FromSeconds(5))) throw new TimeoutException();
+    });
+    var store = NewStore(scope.Path, writer);
+    var state = NewState("dark");
+    state.Papers.Add(new PaperData { Content = "随手记 🎵" });
+    var bytes = store.SerializeStateUtf8(state);
+    Assert(System.Text.Encoding.UTF8.GetBytes(store.SerializeState(state)).SequenceEqual(bytes), "JSON format changed");
+    store.SaveJsonUtf8Sync(bytes, 1);
+    var refresh = Task.Run(store.TryRefreshBackupFromPrimary);
+    try
+    {
+        Assert(entered.Wait(TimeSpan.FromSeconds(5)), "background refresh stalled");
+        var save = store.SaveJsonUtf8Async(store.SerializeStateUtf8(NewState("light")), 2);
+        Assert(!save.IsCompleted, "save bypassed backup gate");
+        release.Set();
+        Assert(save.Wait(TimeSpan.FromSeconds(5)) && refresh.Result, "save or refresh failed");
+        Assert(File.ReadAllBytes(store.BackupPath).SequenceEqual(bytes), "backup was not a consistent snapshot");
+        Assert(store.Load().Theme == "light", "queued save was lost");
+    }
+    finally { release.Set(); }
 }
 
 static void OlderSaveVersionCannotOverwriteNewer()

@@ -109,6 +109,8 @@ internal static class BackupChecks
         File.WriteAllText(Path.Combine(destination, "plugins", "data", "stale.json"), "{}");
         var service = new BackupService(destination);
         using var prepared = service.Prepare(zip);
+        Check(prepared.Manifest.ApplicationVersion == typeof(BackupService).Assembly.GetName().Version!.ToString(3),
+            "archive version does not match application");
         Check(prepared.PaperCount == 1 && prepared.ImageCount == 1, "summary lost paper or image");
         Check(prepared.Manifest.RequiredProviders.Contains("example.plugin"), "provider requirement missing");
         var originals = service.Restore(prepared);
@@ -244,6 +246,16 @@ internal static class BackupChecks
             archive.CreateEntry("dodo-backup.json");
         }
         Throws(() => service.Prepare(unsafeZip), "path traversal accepted");
+        foreach (var device in new[] { "CONIN$", "conout$", "COM1", "NUL" })
+        {
+            var deviceZip = Path.Combine(directory.Path, "test-" + device + ".zip");
+            using (var archive = ZipFile.Open(deviceZip, ZipArchiveMode.Create))
+            {
+                archive.CreateEntry("plugins/data/" + device + ".json");
+                archive.CreateEntry("dodo-backup.json");
+            }
+            Throws(() => service.Prepare(deviceZip), "device path accepted");
+        }
         Check(!File.Exists(Path.Combine(directory.Path, "outside.txt")), "unsafe path extracted");
     }
 
@@ -296,7 +308,7 @@ internal static class BackupChecks
         CreateBackup(Path.Combine(directory.Path, "source"), zip);
         var service = new BackupService(Path.Combine(directory.Path, "destination"));
         var options = new JsonSerializerOptions { PropertyNamingPolicy = JsonNamingPolicy.CamelCase };
-        foreach (var variant in new[] { "version", "image", "plugin" })
+        foreach (var variant in new[] { "version", "newer", "image", "plugin" })
         {
             var copy = Path.Combine(directory.Path, variant + ".zip");
             File.Copy(zip, copy);
@@ -308,6 +320,7 @@ internal static class BackupChecks
                     manifest = JsonSerializer.Deserialize<BackupService.Manifest>(reader.ReadToEnd(), options)!;
                 manifestEntry.Delete();
                 if (variant == "version") manifest.FormatVersion = 999;
+                else if (variant == "newer") manifest.ApplicationVersion = "999.0.0";
                 else if (variant == "image")
                 {
                     archive.GetEntry("note-assets.lmdb")!.Delete();

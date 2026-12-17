@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.IO;
 using System.IO.Compression;
 using System.Security.Cryptography;
@@ -12,6 +13,7 @@ internal enum BackupStage { Snapshot, Extract, Validate, Archive }
 /// plugin-owned databases. All live capture is coordinated through the existing store owners.</summary>
 internal sealed class BackupService
 {
+    private static readonly Version CurrentVersion = typeof(BackupService).Assembly.GetName().Version!;
     private const string ManifestName = "dodo-backup.json";
     private const string HistoryName = "restore-history";
     private const long MaximumArchiveBytes = 1024L * 1024 * 1024;
@@ -46,7 +48,7 @@ internal sealed class BackupService
     {
         public string Format { get; set; } = "dodo-backup";
         public int FormatVersion { get; set; } = 1;
-        public string ApplicationVersion { get; set; } = "0.1.0";
+        public string ApplicationVersion { get; set; } = CurrentVersion.ToString(3);
         public DateTime CreatedUtc { get; set; } = DateTime.UtcNow;
         public List<FileRecord> Files { get; set; } = [];
         public string[] RequiredProviders { get; set; } = [];
@@ -157,9 +159,13 @@ internal sealed class BackupService
                 stream.Flush(flushToDisk: true);
             }
             cancellationToken.ThrowIfCancellationRequested();
-            File.Move(temporaryZip, archivePath, overwrite: true);
+            DurableAtomicFileWriter.ReplaceWithRetry(() =>
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                File.Move(temporaryZip, archivePath, overwrite: true);
+            }, Thread.Sleep);
         }
-        finally { if (File.Exists(temporaryZip)) File.Delete(temporaryZip); }
+        finally { TryDeleteTemporary(temporaryZip); }
     }
 
     internal PreparedBackup Prepare(string archivePath, CancellationToken cancellationToken = default,
@@ -198,7 +204,7 @@ internal sealed class BackupService
                 File.ReadAllText(Path.Combine(stage, ManifestName)), JsonOptions)
                 ?? throw new InvalidDataException("Missing backup manifest.");
             if (manifest.Format != "dodo-backup" || manifest.FormatVersion != 1 || manifest.Files == null ||
-                !Version.TryParse(manifest.ApplicationVersion, out var version) || version > new Version(0, 1, 0))
+                !Version.TryParse(manifest.ApplicationVersion, out var version) || version > CurrentVersion)
                 throw new InvalidDataException("This backup requires a newer or different application version.");
             ValidateManifest(stage, manifest, cancellationToken);
             if (manifest.Files.Count + 1 != zip.Entries.Count)
@@ -363,7 +369,7 @@ internal sealed class BackupService
 
     private static bool IsManagedPath(string path) => RootFiles.Contains(path) ||
         Regex.IsMatch(path, @"\Aplugins/data/[A-Za-z0-9][A-Za-z0-9._-]{0,199}\.json\z", RegexOptions.CultureInvariant) &&
-        !Regex.IsMatch(Path.GetFileName(path), @"\A(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+        !Regex.IsMatch(Path.GetFileName(path), @"\A(CON|CONIN\$|CONOUT\$|PRN|AUX|NUL|COM[1-9]|LPT[1-9])\.", RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
 
     private static string Resolve(string root, string relative)
     {
@@ -388,15 +394,19 @@ internal sealed class BackupService
         var path = Resolve(root, relative);
         using var stream = File.OpenRead(path);
         using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
-        var buffer = new byte[81920];
-        int count;
-        while ((count = stream.Read(buffer)) > 0)
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
+            int count;
+            while ((count = stream.Read(buffer)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                hash.AppendData(buffer, 0, count);
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            hash.AppendData(buffer, 0, count);
+            return new FileRecord { Path = relative, Length = stream.Length, Sha256 = Convert.ToHexString(hash.GetHashAndReset()) };
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        return new FileRecord { Path = relative, Length = stream.Length, Sha256 = Convert.ToHexString(hash.GetHashAndReset()) };
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }
 
     private static void Verify(string root, FileRecord expected, CancellationToken cancellationToken = default)
@@ -419,6 +429,12 @@ internal sealed class BackupService
         if (!paths.Contains("data.json")) throw new InvalidDataException("The backup has no application state.");
     }
 
+    private static void TryDeleteTemporary(string path)
+    {
+        try { File.Delete(path); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
     private static void CopyDurably(string source, string target, bool overwrite = false)
     {
         EnsureNoReparsePoints(source);
@@ -432,25 +448,29 @@ internal sealed class BackupService
             using (var input = new FileStream(source, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
             using (var output = new FileStream(temp, FileMode.CreateNew, FileAccess.Write, FileShare.None))
             { input.CopyTo(output); output.Flush(flushToDisk: true); }
-            File.Move(temp, target, overwrite);
+            DurableAtomicFileWriter.ReplaceWithRetry(() => File.Move(temp, target, overwrite), Thread.Sleep);
         }
-        finally { if (File.Exists(temp)) File.Delete(temp); }
+        finally { TryDeleteTemporary(temp); }
     }
 
     private static void CopyBounded(Stream input, Stream output, long expected, CancellationToken cancellationToken = default)
     {
-        var buffer = new byte[81920];
-        long copied = 0;
-        int count;
-        while ((count = input.Read(buffer)) > 0)
+        var buffer = ArrayPool<byte>.Shared.Rent(65536);
+        try
         {
+            long copied = 0;
+            int count;
+            while ((count = input.Read(buffer)) > 0)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                copied += count;
+                if (copied > expected) throw new InvalidDataException("Invalid ZIP entry length.");
+                output.Write(buffer, 0, count);
+            }
             cancellationToken.ThrowIfCancellationRequested();
-            copied += count;
-            if (copied > expected) throw new InvalidDataException("Invalid ZIP entry length.");
-            output.Write(buffer, 0, count);
+            if (copied != expected) throw new InvalidDataException("Truncated ZIP entry.");
         }
-        cancellationToken.ThrowIfCancellationRequested();
-        if (copied != expected) throw new InvalidDataException("Truncated ZIP entry.");
+        finally { ArrayPool<byte>.Shared.Return(buffer, clearArray: true); }
     }
 
     private static string CreateStaging()

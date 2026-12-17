@@ -1,3 +1,4 @@
+using System.Runtime.InteropServices;
 using System;
 using System.IO;
 using System.Windows;
@@ -11,7 +12,8 @@ public static class ClipboardHelper
     {
         var dataObject = new DataObject();
         AddImageFormats(dataObject, bitmap);
-        Clipboard.SetDataObject(dataObject, copy: true);
+        try { RetryBusy(() => { Clipboard.SetDataObject(dataObject, copy: true); return true; }); }
+        catch (ExternalException ex) when (IsBusy(ex)) { /* best-effort copy */ }
     }
 
     internal static void AddImageFormats(DataObject data, BitmapSource bitmap)
@@ -28,18 +30,21 @@ public static class ClipboardHelper
         data.SetImage(bitmap);
     }
 
+    private static bool IsBusy(ExternalException ex) => ex.HResult == unchecked((int)0x800401D0);
+
+    private static T RetryBusy<T>(Func<T> action)
+    {
+        for (int attempt = 1; ; attempt++)
+        {
+            try { return action(); }
+            catch (ExternalException ex) when (attempt < 5 && IsBusy(ex)) { Thread.Sleep(15); }
+        }
+    }
+
     public static bool TrySetText(string text)
     {
-        try
-        {
-            Clipboard.SetText(text ?? "");
-            return true;
-        }
-        catch
-        {
-            // OLE/COM clipboard exception or locked by another process
-            return false;
-        }
+        try { return RetryBusy(() => { Clipboard.SetText(text ?? ""); return true; }); }
+        catch { return false; }
     }
 
     public static bool TryGetText(out string? text)
@@ -47,24 +52,9 @@ public static class ClipboardHelper
         text = null;
         try
         {
-            var dataObject = Clipboard.GetDataObject();
-            if (dataObject == null)
-            {
-                return false;
-            }
-
-            if (!dataObject.GetDataPresent(DataFormats.UnicodeText))
-            {
-                return false;
-            }
-
-            text = dataObject.GetData(DataFormats.UnicodeText) as string;
-            return true;
+            text = RetryBusy(() => Clipboard.GetDataObject()?.GetData(DataFormats.UnicodeText) as string);
+            return text != null;
         }
-        catch
-        {
-            // OLE/COM clipboard exception or locked by another process
-            return false;
-        }
+        catch { return false; }
     }
 }

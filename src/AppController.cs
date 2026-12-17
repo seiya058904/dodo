@@ -3307,7 +3307,7 @@ public sealed partial class AppController : IDisposable
     private bool TrySaveNow(bool sync)
     {
         long? attemptedVersion = null;
-        string? json = null;
+        byte[]? json = null;
         try
         {
             _saveTimer.Stop();
@@ -3318,21 +3318,23 @@ public sealed partial class AppController : IDisposable
             attemptedVersion = version;
             CommitPendingMarkdownContentsForSave();
             var stateRevision = Interlocked.Read(ref _stateRevision);
-            json = _store.SerializeState(State);
+            json = _store.SerializeStateUtf8(State);
             if (sync)
             {
-                _store.SaveJsonSync(json, version);
+                _store.SaveJsonUtf8Sync(json, version);
                 if (!IsExiting && !_exitRequested) TryReleaseUnreferencedImageCache();
                 TryFlushPendingPluginPaperStateDeletes();
                 RecordSaveSuccess(version, stateRevision);
             }
             else
             {
-                _ = Task.Run(async () =>
+                _ = SaveInBackgroundAsync();
+
+                async Task SaveInBackgroundAsync()
                 {
                     try
                     {
-                        await _store.SaveJsonAsync(json, version);
+                        await _store.SaveJsonUtf8Async(json, version).ConfigureAwait(false);
                         Application.Current?.Dispatcher?.BeginInvoke(new Action(() =>
                         {
                             if (!IsExiting && !_exitRequested &&
@@ -3352,7 +3354,7 @@ public sealed partial class AppController : IDisposable
                             HandleSaveFailure(ex, version, json);
                         }));
                     }
-                });
+                }
             }
 
             return true;
@@ -4139,6 +4141,7 @@ public sealed partial class AppController : IDisposable
 
     private void DisposeRuntimeResources()
     {
+        _store.SuppressFurtherWrites();
         TryExitCleanup(() => _backupCancellation?.Cancel());
         TryExitCleanup(() => _saveFailureDialog?.Close());
         TryExitCleanup(CancelMasterCapsuleQueueTransfers);
@@ -4160,6 +4163,7 @@ public sealed partial class AppController : IDisposable
         StopFullscreenAvoidanceRuntime(restoreTopmost: false);
         _displayMetricsRefreshTimer.Stop();
         StopTodoReminderTimer();
+        TryExitCleanup(ResetTodoReminderCustomSoundCache);
         TryExitCleanup(DisposeEdgeCapsuleQueueCompositionProxies);
         // Final editor commit/save precedes this point. Withdraw every visible WPF surface
         // before slow plugin/child-process teardown, without changing persisted IsVisible.

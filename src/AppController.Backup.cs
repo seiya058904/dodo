@@ -51,6 +51,9 @@ public sealed partial class AppController
     {
         CommitSettingsExternalMarkdownEditor(saveImmediately: false);
         foreach (var window in _windows.Values) window.CommitPendingMarkdownContentForSave();
+        // Explicit backup/restore must show the existing retry dialog even if this
+        // revision was previously dismissed. Avoid stacking a second warning over it.
+        _dismissedSaveFailureRevision = null;
         return TrySaveNow(sync: true);
     }
 
@@ -62,12 +65,13 @@ public sealed partial class AppController
             Filter = BackupFileFilter(), DefaultExt = ".zip", AddExtension = true,
             FileName = "Dodo-" + DateTime.Now.ToString("yyyyMMdd-HHmmss") + ".zip"
         };
-        if (dialog.ShowDialog(_settingsWindow) != true) return;
         using var cancellation = new CancellationTokenSource();
         _backupCancellation = cancellation;
         BackupProgressWindow? progress = null;
         try
         {
+            if (dialog.ShowDialog(PaperNoticeDialog.ResolveDialogOwner(_settingsWindow)) != true ||
+                IsExiting || _exitRequested) return;
             progress = CreateBackupProgress(cancellation);
             progress.SetStage(BackupStageText(BackupStage.Snapshot));
             progress.Show();
@@ -83,7 +87,7 @@ public sealed partial class AppController
             await Task.Run(() => service.CreateArchive(snapshot, dialog.FileName, cancellation.Token, reporter));
             progress.Finish();
             if (IsExiting || _exitRequested) return;
-            var open = MessageBox.Show(_settingsWindow,
+            var open = PaperNoticeDialog.ShowMessage(_settingsWindow,
                 BackupText("备份已保存。是否打开所在文件夹？", "Backup saved. Open its folder?", "保存しました。保存先フォルダーを開きますか？", "백업을 저장했습니다. 폴더를 열까요?") + "\n" + dialog.FileName,
                 "Dodo", MessageBoxButton.YesNo, MessageBoxImage.Information, MessageBoxResult.No);
             if (open == MessageBoxResult.Yes)
@@ -91,7 +95,7 @@ public sealed partial class AppController
                 try { Process.Start(new ProcessStartInfo(Path.GetDirectoryName(dialog.FileName)!) { UseShellExecute = true }); }
                 catch (Exception ex)
                 {
-                    MessageBox.Show(_settingsWindow,
+                    PaperNoticeDialog.ShowMessage(_settingsWindow,
                         BackupText("备份已保存，但无法打开文件夹。", "The backup was saved, but its folder could not be opened.", "保存しましたが、フォルダーを開けませんでした。", "백업은 저장했지만 폴더를 열 수 없습니다.") + "\n\n" + ex.Message,
                         "Dodo", MessageBoxButton.OK, MessageBoxImage.Warning);
                 }
@@ -110,13 +114,14 @@ public sealed partial class AppController
     {
         if (_backupCancellation != null || IsExiting || _exitRequested) return;
         var dialog = new OpenFileDialog { Filter = BackupFileFilter(), CheckFileExists = true };
-        if (dialog.ShowDialog(_settingsWindow) != true) return;
         using var cancellation = new CancellationTokenSource();
         _backupCancellation = cancellation;
         BackupProgressWindow? progress = null;
         var stopped = false;
         try
         {
+            if (dialog.ShowDialog(PaperNoticeDialog.ResolveDialogOwner(_settingsWindow)) != true ||
+                IsExiting || _exitRequested) return;
             progress = CreateBackupProgress(cancellation);
             var service = new BackupService(AppPaths.DataDirectory);
             progress.SetStage(BackupStageText(BackupStage.Extract));
@@ -139,14 +144,13 @@ public sealed partial class AppController
                 (manifest.Files.Count > 25 ? "\n…" : "") + "\n\n" +
                 BackupText("需要安装的插件：", "Plugins required:", "必要なプラグイン：", "필요한 플러그인:") + "\n" +
                 (manifest.RequiredProviders.Length == 0 ? "—" : string.Join(", ", manifest.RequiredProviders));
-            if (MessageBox.Show(_settingsWindow, summary,
+            if (PaperNoticeDialog.ShowMessage(_settingsWindow, summary,
                 BackupText("确认替换并退出", "Replace data and exit?", "置換して終了しますか", "데이터를 교체하고 종료할까요?"),
                 MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) != MessageBoxResult.Yes) return;
             if (IsExiting || _exitRequested || !FlushForFullBackup()) return;
             _paperBodyPlugins.DataStore.WithBackupSnapshot(() => { });
             _lifecycleState = AppLifecycleState.Exiting;
             stopped = true;
-            _store.SuppressFurtherWrites();
             _paperBodyPlugins.DataStore.SuppressFinalFlushOnDispose();
             DisposeRuntimeResources();
             _lifecycleState = AppLifecycleState.Disposed;
@@ -173,7 +177,7 @@ public sealed partial class AppController
         _settingsWindow, cancellation,
         BackupText("备份与恢复", "Backup and restore", "バックアップと復元", "백업 및 복원"),
         BackupText("取消", "Cancel", "キャンセル", "취소"),
-        BackupText("正在取消…", "Cancelling…", "キャンセル中…", "취소 중…"));
+        BackupText("正在取消…", "Cancelling…", "キャンセル中…", "취소 중…"), BuildDialogButtonStyle());
 
     private string BackupStageText(BackupStage stage) => stage switch
     {
@@ -186,7 +190,7 @@ public sealed partial class AppController
 
     private string BackupFileFilter() => BackupText("Dodo 备份", "Dodo backup", "Dodo バックアップ", "Dodo 백업") + " (*.zip)|*.zip";
 
-    private void ShowBackupFailure(Exception ex) => MessageBox.Show(_settingsWindow,
+    private void ShowBackupFailure(Exception ex) => PaperNoticeDialog.ShowMessage(_settingsWindow,
         BackupText("操作未完成，当前数据未替换。", "The operation did not complete. Current data was not replaced.", "操作は完了していません。現在のデータは置換されていません。", "작업이 완료되지 않았습니다. 현재 데이터는 교체되지 않았습니다.") + "\n\n" + ex.Message,
         "Dodo", MessageBoxButton.OK, MessageBoxImage.Error);
 }

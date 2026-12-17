@@ -3,13 +3,14 @@
 使用产品中的真实 `PaperWindow`、`EdgeCapsuleHost` 内容与设置控件，通过 WPF `RenderTargetBitmap` 输出 2× PNG。不会调用 `Show` / `Activate`、创建原生 HWND、发送鼠标键盘输入或使用剪贴板；不启动主应用、托盘或 MCP。
 
 ```powershell
-dotnet run --project tools/Dodo.VisualReview -c Release -- zh-CN light .local/visual-review
-dotnet run --project tools/Dodo.VisualReview -c Release -- zh-CN dark .local/visual-review
-dotnet run --project tools/Dodo.VisualReview -c Release -- en-US light .local/visual-review
-dotnet run --project tools/Dodo.VisualReview -c Release -- en-US dark .local/visual-review
+foreach ($language in "zh-CN", "en-US", "ja-JP", "ko-KR") {
+    foreach ($theme in "light", "dark") {
+        dotnet run --project tools/Dodo.VisualReview -c Release -- $language $theme .local/visual-review
+    }
+}
 ```
 
-每次生成待办、笔记、普通胶囊、窄长标题计数、设置五张图片和一份证据说明。语言在应用中按进程初始化，因此四种组合需顺序运行。工具只在自己的构建输出目录下写入 `dodo-data/data.json` 测试配置；不要将工具复制到正式应用目录运行。
+每次生成待办、笔记、普通胶囊、窄长标题计数、设置、备份进度和保存失败七张图片及一份证据说明。语言按进程初始化，四种语言和浅深主题共八种组合需顺序运行。日语和韩语使用英文示例笔记，界面资源按目标语言加载。工具只在自己的构建输出目录下写入 `dodo-data/data.json` 测试配置；不要将工具复制到正式应用目录运行。
 
 渲染后复用同一批控件运行 12 项后台兼容性断言：未提交中英文 Note/Todo 搜索文本、全局匹配、未构造窗口的模型回退、插件正文排除，以及数量设置的 API、区域重建与保存失败回滚。不可见设置窗口按产品设计不会调度区域刷新，因此这里直接运行已注册的区域构建器；不执行真实窗口恢复默认或搜索结果跳转。
 
