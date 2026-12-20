@@ -673,6 +673,8 @@ public sealed partial class PaperWindow
         text.TextChanged += (_, _) =>
         {
             AcknowledgeTriggeredTodoReminder(item, row);
+            // A new edit invalidates list redo immediately, even before LostFocus.
+            _redoStack.Clear();
             item.Text = text.Text;
             InvalidateEdgeCapsulePreviewContent();
             _controller.MarkDirty();
@@ -1461,19 +1463,19 @@ public sealed partial class PaperWindow
             return;
         }
 
-        var cleanedLines = raw
-            .Replace("\r\n", "\n")
-            .Replace('\r', '\n')
-            .Split('\n')
-            .Select(CleanPastedTodoLine)
-            .Where(line => !string.IsNullOrWhiteSpace(line))
-            .ToList();
-        var tooManyItems = cleanedLines.Count > MaxPastedTodoLines;
-        var textTruncated = cleanedLines.Any(line => line.Length > TodoTextMaxLength);
-        var lines = cleanedLines
-            .Take(MaxPastedTodoLines)
-            .Select(LimitTodoText)
-            .ToList();
+        var lines = new List<string>();
+        var tooManyItems = false;
+        var textTruncated = false;
+        foreach (var range in raw.AsSpan().SplitAny('\r', '\n'))
+        {
+            var line = CleanPastedTodoLine(raw[range]);
+            if (line.Length == 0) continue;
+            textTruncated |= line.Length > TodoTextMaxLength;
+            if (lines.Count < MaxPastedTodoLines)
+                lines.Add(line);
+            else
+                tooManyItems = true;
+        }
 
         if (lines.Count <= 1)
         {
@@ -1501,26 +1503,32 @@ public sealed partial class PaperWindow
         var selectionEnd = currentSelectionStart + currentSelectionLength;
         var prefix = currentText[..currentSelectionStart];
         var suffix = currentText[selectionEnd..];
-        textTruncated |=
-            (long)prefix.Length + lines[0].Length > TodoTextMaxLength ||
-            (long)lines[^1].Length + suffix.Length > TodoTextMaxLength;
-
-        var pastedItemTexts = lines.ToList();
-        pastedItemTexts[0] = LimitTodoText(prefix + pastedItemTexts[0]);
-        pastedItemTexts[^1] = LimitTodoText(pastedItemTexts[^1] + suffix);
+        // Only truncate incoming text. The unselected ends belong to the original row.
+        for (var i = 0; i < lines.Count; i++)
+        {
+            var reserved = i == 0 ? prefix.Length : i == lines.Count - 1 ? suffix.Length : 0;
+            var available = Math.Max(0, TodoTextMaxLength - reserved);
+            if (lines[i].Length <= available) continue;
+            textTruncated = true;
+            if (available > 0 && char.IsSurrogatePair(lines[i], available - 1))
+                available--;
+            lines[i] = lines[i][..available];
+        }
+        lines[0] = prefix + lines[0];
+        lines[^1] += suffix;
 
         PushUndoSnapshot();
         _activeOriginalItemId = null;
         _activeOriginalText = null;
-        box.Text = pastedItemTexts[0];
-        box.CaretIndex = Math.Min(box.Text.Length, prefix.Length + lines[0].Length);
+        box.Text = lines[0];
+        box.CaretIndex = box.Text.Length;
         item.Text = box.Text;
 
         var ordered = OrderedItems().ToList();
         var itemIndex = ordered.FindIndex(i => string.Equals(i.Id, item.Id, StringComparison.Ordinal));
         var insertIndex = itemIndex >= 0 ? itemIndex + 1 : ordered.Count;
         var newItems = new List<PaperItem>();
-        foreach (var line in pastedItemTexts.Skip(1))
+        foreach (var line in lines.Skip(1))
         {
             newItems.Add(new PaperItem
             {
@@ -1629,12 +1637,6 @@ public sealed partial class PaperWindow
 
         return cleaned.Trim();
     }
-
-    private static string LimitTodoText(string text)
-    {
-        return text.Length > TodoTextMaxLength ? text[..TodoTextMaxLength] : text;
-    }
-
 
     public void UpdateTodoLinkFeature()
     {

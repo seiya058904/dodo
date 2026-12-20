@@ -48,6 +48,55 @@ internal static class TodoHistoryChecks
         var window = windows[paper.Id];
         var panel = (StackPanel)Field(window, "_todoPanel");
 
+        // A fresh edit branches history even before the editor loses focus.
+        await Reset(4);
+        CheckBox(window, "row-1").IsChecked = true;
+        await SendKey(window, Key.Z);
+        var branchEditor = Editors(window)["row-0"];
+        var branchOriginal = branchEditor.Text;
+        branchEditor.Select(branchOriginal.Length, 0);
+        branchEditor.SelectedText = " 新内容";
+        await SendKey(window, Key.Y);
+        Require(paper.Items[0].Text == branchOriginal + " 新内容" && !paper.Items[1].Done,
+            "Ctrl+Y replaced a new focused edit with stale list history");
+        await SendKey(window, Key.Z, expectPaperHistory: false);
+        Require(paper.Items[0].Text == branchOriginal, "new edit lost native undo");
+        await SendKey(window, Key.Y, expectPaperHistory: false);
+        Require(paper.Items[0].Text == branchOriginal + " 新内容", "new edit lost native redo");
+
+        // Paste through the editor's routed event without changing the system clipboard.
+        await Reset(2, item => item.Text = "前选后");
+        var ordinary = Editors(window)["row-0"];
+        ordinary.Select(1, 1);
+        ordinary.RaiseEvent(new DataObjectPastingEventArgs(
+            new DataObject(DataFormats.UnicodeText, "- 一\r\n\r\n2. 二🐦"), false, DataFormats.UnicodeText));
+        await Idle();
+        Require(paper.Items.Count == 3 && paper.Items[0].Text == "前一" && paper.Items[1].Text == "二🐦后",
+            "ordinary paste lost list cleanup, selection boundaries or Unicode");
+        await SendKey(window, Key.Z);
+        Require(paper.Items.Count == 2 && paper.Items[0].Text == "前选后", "ordinary paste was not one undo step");
+
+        await Reset(2, item => item.Text = "前选后");
+        var pasteEditor = Editors(window)["row-0"];
+        pasteEditor.Select(1, 1);
+        var fill = new string('a', PaperWindow.TodoTextMaxLength - 2);
+        var data = new DataObject(DataFormats.UnicodeText, fill + "🐦\r\n- 中间\n" + fill + "🐦");
+        var paste = new DataObjectPastingEventArgs(data, false, DataFormats.UnicodeText);
+        pasteEditor.RaiseEvent(paste);
+        await window.Dispatcher.InvokeAsync(() =>
+            window.OwnedWindows.Cast<Window>().Single(w => w.Title == Strings.Get("TodoPasteTruncatedTitle")).Close(),
+            DispatcherPriority.Background);
+        await Idle();
+        Require(paste.CommandCancelled && paper.Items.Count == 4 &&
+                paper.Items[0].Text == "前" + fill && paper.Items[1].Text == "中间" &&
+                paper.Items[2].Text == fill + "后",
+            "multiline paste split a surrogate pair or discarded unselected text");
+        await Focus(window, Editors(window)[paper.Items[2].Id]);
+        await SendKey(window, Key.Z);
+        Require(paper.Items.Count == 2 && paper.Items[0].Text == "前选后", "paste was not one undo step");
+        await SendKey(window, Key.Y);
+        Require(paper.Items.Count == 4 && paper.Items[2].Text == fill + "后", "paste redo lost the suffix");
+
         // Refresh the production list and check editing state, not its reconciliation strategy.
         foreach (var count in new[] { 1, 5, 10 })
         {

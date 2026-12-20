@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- Keep new to-do text when pressing Ctrl+Y after undoing a list change. When a multiline paste reaches the text limit, preserve unselected text and avoid cutting emoji in half.
 - Reduce work when editing long Markdown notes, navigating search results, preparing edge previews and dragging translucent papers. Refresh automatic backups in the background and use less memory when saving.
 - Match backup and save warnings to the paper theme. Move either dialog and press Esc to cancel backup preparation. Handle closed parent windows during backup and Markdown export.
 - Restrict single-instance commands to the current Windows user, reject oversized messages, and retry brief clipboard conflicts. Respect disabled animations in paper menus and clear lingering fades after switching material strength.
