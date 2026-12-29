@@ -251,10 +251,15 @@ public sealed class StateStore
     {
         var state = JsonSerializer.Deserialize<AppState>(File.ReadAllText(path), JsonOptions)
             ?? throw new InvalidDataException("The backup contains an empty application state.");
+        ValidateBackupPaperIdentities(state);
+        return state;
+    }
+
+    private static void ValidateBackupPaperIdentities(AppState state)
+    {
         if (state.Papers == null || state.Papers.Any(p => p == null || string.IsNullOrWhiteSpace(p.Id)) ||
             state.Papers.Select(p => p.Id).Distinct(StringComparer.Ordinal).Count() != state.Papers.Count)
             throw new InvalidDataException("The backup contains invalid or duplicate paper identities.");
-        return state;
     }
 
     public string SerializeState(AppState state)
@@ -379,6 +384,8 @@ public sealed class StateStore
                 return false;
             }
 
+            // We copy the original bytes, so check identities before load repairs can hide damage.
+            ValidateBackupPaperIdentities(state);
             NormalizeAfterLoad(state);
             return true;
         }
@@ -551,6 +558,12 @@ public sealed class StateStore
         if (state.Papers == null)
         {
             throw new JsonException("Required property 'papers' cannot be null.");
+        }
+
+        // Startup creates and saves a default paper for an empty list. Only [] is intentionally empty.
+        if (state.Papers.Count > 0 && state.Papers.All(p => p == null))
+        {
+            throw new JsonException("The 'papers' list contains only null entries.");
         }
 
         RemoveNullEntriesInPlace(state.Papers);

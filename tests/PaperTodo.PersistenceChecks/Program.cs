@@ -32,6 +32,8 @@ var checks = new (string Name, Action Run)[]
     ("primary-save-faults-keep-a-loadable-generation", PrimarySaveFaultsKeepALoadableGeneration),
     ("backup-refresh-fault-keeps-old-backup", BackupRefreshFaultKeepsOldBackup),
     ("corrupt-primary-never-refreshes-backup", CorruptPrimaryNeverRefreshesBackup),
+    ("backup-refresh-accepts-empty-and-legacy-states", BackupRefreshAcceptsEmptyAndLegacyStates),
+    ("all-null-papers-recover-instead-of-starting-empty", AllNullPapersRecoverInsteadOfStartingEmpty),
     ("utf8-save-and-backup-share-write-gate", Utf8SaveAndBackupShareWriteGate),
     ("older-save-version-cannot-overwrite-newer", OlderSaveVersionCannotOverwriteNewer),
     ("backup-recovery-is-preserved-until-normal-save", BackupRecoveryIsPreservedUntilNormalSave),
@@ -141,14 +143,69 @@ static void BackupRefreshFaultKeepsOldBackup()
 
 static void CorruptPrimaryNeverRefreshesBackup()
 {
+    foreach (var (reason, json) in new[]
+    {
+        ("empty file", ""),
+        ("zero-filled file", new string('\0', 4096)),
+        ("null paper", """{"papers":[null]}"""),
+        ("mixed list", """{"papers":[{"id":"keep"},null]}"""),
+        ("blank ID", """{"papers":[{"id":" "}]}"""),
+        ("duplicate ID", """{"papers":[{"id":"a"},{"id":"a"}]}""")
+    })
+    {
+        using var scope = new TempDirectory();
+        var store = NewStore(scope.Path, DurableAtomicFileWriter.Shared);
+        var state = NewState("light");
+        state.Papers.Add(new PaperData { Type = PaperTypes.Note, Content = "Keep this note" });
+        store.SaveJsonSync(store.SerializeState(state), version: 1);
+        Assert(store.TryRefreshBackupFromPrimary(), "initial backup refresh failed");
+        var healthy = File.ReadAllBytes(store.BackupPath);
+
+        store.SaveJsonSync(json, version: 2);
+        Assert(!store.TryRefreshBackupFromPrimary(), $"backup refresh accepted {reason}");
+        Assert(File.ReadAllBytes(store.BackupPath).SequenceEqual(healthy), $"backup changed after {reason}");
+    }
+}
+
+static void BackupRefreshAcceptsEmptyAndLegacyStates()
+{
     using var scope = new TempDirectory();
     var store = NewStore(scope.Path, DurableAtomicFileWriter.Shared);
-    store.SaveJsonSync(store.SerializeState(NewState("light")), version: 1);
-    Assert(store.TryRefreshBackupFromPrimary(), "initial backup refresh failed");
+    const string legacy = """
+        {"papers":[{"id":"n","type":"note","content":"# Keep","textZoom":0}],"markdownRenderMode":"enhanced",}
+        """;
+    store.SaveJsonSync(legacy, version: 1);
+    Assert(store.TryRefreshBackupFromPrimary() && File.ReadAllText(store.BackupPath) == legacy,
+        "legacy backup was rejected or rewritten");
+    var loaded = store.Load();
+    Assert(loaded.MarkdownRenderMode == MarkdownRenderModes.Basic && loaded.Papers.Single().TextZoom == 1,
+        "legacy migration failed");
 
-    File.WriteAllBytes(store.FilePath, Enumerable.Repeat((byte)0, 4096).ToArray());
-    Assert(!store.TryRefreshBackupFromPrimary(), "corrupt primary was accepted for backup refresh");
-    Assert(ReadTheme(store.BackupPath) == "light", "healthy backup changed after corrupt primary");
+    const string empty = """{"papers":[]}""";
+    store.SaveJsonSync(empty, version: 2);
+    Assert(store.Load().Papers.Count == 0, "intentional empty list recovered stale papers");
+    Assert(store.TryRefreshBackupFromPrimary() && File.ReadAllText(store.BackupPath) == empty,
+        "intentional empty list did not replace the previous backup");
+}
+
+static void AllNullPapersRecoverInsteadOfStartingEmpty()
+{
+    using var scope = new TempDirectory();
+    var store = NewStore(scope.Path, DurableAtomicFileWriter.Shared);
+    const string healthy = """{"papers":[{"id":"n","type":"note","content":"Recover me"}]}""";
+    const string corrupt = """{"papers":[null]}""";
+    store.SaveJsonSync(healthy, version: 1);
+    Assert(store.TryRefreshBackupFromPrimary(), "initial backup refresh failed");
+    store.SaveJsonSync(corrupt, version: 2);
+
+    var reopened = NewStore(scope.Path, DurableAtomicFileWriter.Shared);
+    var recovered = reopened.Load();
+    Assert(recovered.Papers is [{ Content: "Recover me" }], "startup lost the backed-up note");
+    reopened.SaveJsonSync(reopened.SerializeState(recovered), version: 1);
+    Assert(File.ReadAllText(Directory.GetFiles(scope.Path, "data.failed_load.*.json").Single()) == corrupt,
+        "first save did not preserve the failed primary");
+    Assert(File.ReadAllText(Directory.GetFiles(scope.Path, "data.backup.used_for_recovery.*.json").Single()) == healthy,
+        "first save did not preserve the recovery backup");
 }
 
 static void Utf8SaveAndBackupShareWriteGate()

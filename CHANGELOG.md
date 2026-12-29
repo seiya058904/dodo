@@ -2,6 +2,7 @@
 
 ### Unreleased
 
+- Preserve the last automatic backup if any paper entry is null or any paper ID is blank or duplicated. If all entries are null, Dodo tries to recover from backup on startup. Empty lists still back up normally.
 - Keep new to-do text when pressing Ctrl+Y after undoing a list change. When a multiline paste reaches the text limit, preserve unselected text and avoid cutting emoji in half.
 - Reduce work when editing long Markdown notes, navigating search results, preparing edge previews and dragging translucent papers. Refresh automatic backups in the background and use less memory when saving.
 - Match backup and save warnings to the paper theme. Move either dialog and press Esc to cancel backup preparation. Handle closed parent windows during backup and Markdown export.
