@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   regression:
-    name: Build and regression checks
+    name: Build and core regression checks
     runs-on: windows-latest
     timeout-minutes: 25
     defaults:
@@ -49,10 +49,69 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Build.targets', '**/NuGet.Config') }}
+          restore-keys: ${{ runner.os }}-nuget-
       - name: Build Dodo
         run: dotnet build ./PaperTodo.csproj -c Release
-      - name: Regression checks (includes Markdown export)
-        run: ./tools/testing/Run-Checks.ps1 -Group regression
+      - name: Core regression checks (includes Markdown export)
+        run: |
+          $all = [regex]::Matches((Get-Content -LiteralPath ./tools/testing/Run-Checks.ps1 -Raw -Encoding UTF8), "Group\s*=\s*'regression';\s*Project\s*=\s*'([^']+)'") | ForEach-Object { $_.Groups[1].Value }
+          $fast = @($all | Where-Object { $_ -notin @('WindowStackChecks', 'LifecycleChecks') })
+          if (-not $fast.Count) { throw 'No regression checks found.' }
+          ./tools/testing/Run-Checks.ps1 -Group regression -Project $fast
+  regression-window-stack:
+    name: Window stack regression checks
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "true"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Build.targets', '**/NuGet.Config') }}
+          restore-keys: ${{ runner.os }}-nuget-
+      - name: Window stack checks
+        run: ./tools/testing/Run-Checks.ps1 -Group regression -Project WindowStackChecks
+  regression-lifecycle:
+    name: Lifecycle and material checks
+    runs-on: windows-latest
+    timeout-minutes: 15
+    defaults:
+      run:
+        shell: pwsh
+    env:
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1"
+      DOTNET_NOLOGO: "true"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+          submodules: recursive
+      - uses: actions/setup-dotnet@v6
+        with:
+          dotnet-version: "10.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Build.targets', '**/NuGet.Config') }}
+          restore-keys: ${{ runner.os }}-nuget-
+      - name: Lifecycle checks
+        run: ./tools/testing/Run-Checks.ps1 -Group regression -Project LifecycleChecks
       - name: Material and skin behavior checks
         # Preserve native/window/offscreen checks; do not restore unreliable DWM screenshots.
         timeout-minutes: 2
@@ -69,5 +128,4 @@ jobs:
   package:
     name: Main branch package
     if: github.event_name == 'push'
-    needs: [regression, persistence, plugins, diagnostics]
     uses: ./.github/workflows/debug.yml

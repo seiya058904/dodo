@@ -21,6 +21,12 @@ jobs:
         with:
           node-version: "22"
 
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Build.targets', '**/NuGet.Config') }}
+          restore-keys: ${{ runner.os }}-nuget-
+
       - name: Pin .NET SDK via global.json
         shell: pwsh
         run: |

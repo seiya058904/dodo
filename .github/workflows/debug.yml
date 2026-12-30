@@ -54,6 +54,11 @@ jobs:
       - uses: actions/setup-dotnet@v6
         with:
           dotnet-version: "10.0.x"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.nuget/packages
+          key: ${{ runner.os }}-nuget-${{ hashFiles('**/*.csproj', '**/Directory.Build.props', '**/Directory.Build.targets', '**/NuGet.Config') }}
+          restore-keys: ${{ runner.os }}-nuget-
       - name: Package selected configuration
         env:
           CONFIGURATION: ${{ inputs.configuration }}
